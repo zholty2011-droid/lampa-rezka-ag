@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'rezka_ag';
   var PLUGIN_NAME = 'Rezka.ag';
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.2.1';
 
   var STORAGE_QUALITY_KEY = 'rezka_ag_quality';
   var STORAGE_MIRROR_KEY = 'rezka_ag_mirror';

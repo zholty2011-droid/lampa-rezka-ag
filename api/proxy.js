@@ -10,7 +10,7 @@ export const config = {
 function makeCorsHeaders(extra) {
   const h = new Headers(extra || {});
   h.set('Access-Control-Allow-Origin', '*');
-  h.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  h.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
   h.set('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With, Accept, Accept-Language, Range');
   h.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
   h.set('Access-Control-Max-Age', '86400');
@@ -86,7 +86,7 @@ export default async function handler(req) {
     return new Response(null, { status: 204, headers: makeCorsHeaders() });
   }
 
-  if (req.method !== 'GET' && req.method !== 'POST') {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'POST') {
     return new Response(JSON.stringify({ error: 'Method not allowed' }), {
       status: 405,
       headers: makeCorsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
@@ -135,7 +135,7 @@ export default async function handler(req) {
   });
 
   const rangeHeader = req.headers.get('range');
-  if (req.method === 'GET' && rangeHeader) {
+  if ((req.method === 'GET' || req.method === 'HEAD') && rangeHeader) {
     upstreamHeaders.set('Range', rangeHeader);
   }
 
@@ -174,7 +174,7 @@ export default async function handler(req) {
     if (acceptRanges) respHeaders.set('Accept-Ranges', acceptRanges);
     if (contentRange) respHeaders.set('Content-Range', contentRange);
 
-    if (isM3u8 && upstream.ok) {
+    if (isM3u8 && upstream.ok && req.method !== 'HEAD') {
       const playlistText = await upstream.text();
       const proto = req.headers.get('x-forwarded-proto') || reqUrl.protocol.replace(':', '') || 'https';
       const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || reqUrl.host;
