@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'rezka_ag';
   var PLUGIN_NAME = 'Rezka.ag';
-  var PLUGIN_VERSION = '1.3.0';
+  var PLUGIN_VERSION = '1.3.1';
 
   var STORAGE_QUALITY_KEY = 'rezka_ag_quality';
   var STORAGE_MIRROR_KEY = 'rezka_ag_mirror';
@@ -248,6 +248,10 @@
     return base64DecodeUtf8(body);
   }
 
+  function isPremiumChunk(chunk) {
+    return /^\s*\[[^\]]*pjs-prem-quality/.test(chunk);
+  }
+
   function parseStreams(rawUrl) {
     var result = {
       map: {},
@@ -261,11 +265,18 @@
     if (!decoded) return result;
 
     var parts = decoded.split(',');
+    var hasFree = false;
+    var k;
+    for (k = 0; k < parts.length; k++) {
+      if (/^\s*\[[^\]]+\]/.test(parts[k]) && !isPremiumChunk(parts[k])) hasFree = true;
+    }
     for (var i = 0; i < parts.length; i++) {
       var chunk = parts[i].trim();
       if (!chunk) continue;
       var m = chunk.match(/^\[([^\]]+)\](.+)$/);
       if (!m) continue;
+      // Premium-only qualities return a one-minute promo clip, and the player may pick them by itself
+      if (hasFree && isPremiumChunk(chunk)) continue;
       var label = stripTags(m[1]).trim();
       var urlsPart = m[2].trim();
       var variants = urlsPart.split(/\s+or\s+/i);
@@ -885,6 +896,11 @@
     return trimmed || DEFAULT_PROXY;
   }
 
+  // A proxy in the home network shares its public IP with the TV, so the TV can load video directly
+  function isLanProxy(proxy) {
+    return /^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(String(proxy || ''));
+  }
+
   function setProxy(url) {
     var trimmed = String(url || '').trim();
     if (!trimmed) {
@@ -950,7 +966,7 @@
         action: 'mirror'
       },
       {
-        title: 'CORS-прокси: ' + (currentProxy ? (currentProxy === DEFAULT_PROXY ? 'Встроенный (Vercel)' : currentProxy) : 'Выключен (нативный режим)'),
+        title: 'CORS-прокси: ' + (currentProxy ? (isLanProxy(currentProxy) ? 'Домашний' : currentProxy === DEFAULT_PROXY ? 'Встроенный (Vercel)' : currentProxy) : 'Выключен (нативный режим)'),
         subtitle: 'Включён по умолчанию для браузеров ТВ (Hisense VIDAA и др.)',
         action: 'proxy'
       },
@@ -1014,7 +1030,7 @@
         } else if (item.action === 'proxy') {
           var pItems = [
             {
-              title: 'По умолчанию (Vercel прокси)',
+              title: 'По умолчанию (' + (isLanProxy(DEFAULT_PROXY) ? 'домашний' : 'Vercel') + ' прокси)',
               subtitle: DEFAULT_PROXY,
               mode: 'default',
               selected: currentProxy === DEFAULT_PROXY
@@ -1037,7 +1053,7 @@
             onSelect: function (pItem) {
               if (pItem.mode === 'default') {
                 resetProxyToDefault();
-                Lampa.Noty.show('Включён встроенный Vercel прокси');
+                Lampa.Noty.show('Включён прокси по умолчанию');
                 if (onChanged) onChanged();
                 Lampa.Controller.toggle('content');
               } else if (pItem.mode === 'off') {
@@ -1110,9 +1126,17 @@
     return typeof text === 'string' && text.indexOf('anubis_challenge') !== -1;
   }
 
+  // On Android the WebView blocks cross-origin requests, so use Lampa's native channel
+  function sendRequest(network, url, onSuccess, onError, body, params) {
+    var isAndroid = Lampa.Platform && typeof Lampa.Platform.is === 'function' && Lampa.Platform.is('android');
+    var method = isAndroid && typeof network['native'] === 'function' ? 'native' : 'silent';
+    network[method](url, onSuccess, onError, body, params);
+  }
+
   function requestText(network, url, onSuccess, onError) {
     var finalUrl = applyProxyUrl(url, getProxy());
-    network.silent(
+    sendRequest(
+      network,
       finalUrl,
       function (data) {
         var text = typeof data === 'string' ? data : '';
@@ -1139,7 +1163,8 @@
     var finalUrl = applyProxyUrl(rawUrl, getProxy());
     var body = encodeFormData(params);
 
-    network.silent(
+    sendRequest(
+      network,
       finalUrl,
       function (data) {
         if (typeof data === 'string') {
@@ -1183,12 +1208,14 @@
     if ($('#rezka-ag-plugin-styles').length) return;
     var css =
       '.rzk-wrap{padding:1.2em 1.5em 2.5em;}' +
-      '.rzk-bar{display:flex;flex-wrap:wrap;align-items:center;gap:0.65em;margin-bottom:1em;}' +
-      '.rzk-cats{display:flex;flex-wrap:wrap;align-items:center;gap:0.55em;margin-bottom:1.1em;}' +
+      '.rzk-bar{display:flex;flex-wrap:wrap;align-items:center;margin-bottom:1em;}' +
+      '.rzk-bar>*{margin:0 0.65em 0.65em 0;}' +
+      '.rzk-cats{display:flex;flex-wrap:wrap;align-items:center;margin-bottom:1.1em;}' +
+      '.rzk-cats>*{margin:0 0.55em 0.55em 0;}' +
       '.rzk-btn{padding:0.55em 1.05em;border-radius:0.5em;background:rgba(255,255,255,0.1);color:#fff;font-size:1.05em;cursor:pointer;transition:transform 0.15s,background 0.15s;}' +
       '.rzk-btn.active{background:rgba(229,9,20,0.45);border:1px solid rgba(255,255,255,0.35);}' +
       '.rzk-btn.focus{background:#fff;color:#000;transform:scale(1.03);}' +
-      '.rzk-status{margin-left:auto;opacity:0.75;font-size:0.95em;}' +
+      '.rzk-bar>.rzk-status{margin-left:auto;margin-right:0;opacity:0.75;font-size:0.95em;}' +
       '.rzk-grid{display:flex;flex-wrap:wrap;margin:-0.6em;}' +
       '.rzk-card{width:20%;padding:0.6em;box-sizing:border-box;cursor:pointer;}' +
       '@media (max-width:1200px){.rzk-card{width:25%;}}' +
@@ -1204,23 +1231,27 @@
       '.rzk-card-sub{font-size:0.82em;opacity:0.7;margin-top:0.3em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
       '.rzk-more-wrap{margin-top:1.4em;display:flex;justify-content:center;}' +
       '.rzk-empty{padding:2.5em 1em;text-align:center;opacity:0.8;font-size:1.15em;}' +
-      '.rzk-header{display:flex;gap:1.4em;margin-bottom:1.4em;align-items:flex-start;}' +
-      '.rzk-header-poster{width:11em;flex-shrink:0;border-radius:0.6em;overflow:hidden;background:rgba(255,255,255,0.08);}' +
+      '.rzk-header{display:flex;margin-bottom:1.4em;align-items:flex-start;}' +
+      '.rzk-header-poster{margin-right:1.4em;width:11em;flex-shrink:0;border-radius:0.6em;overflow:hidden;background:rgba(255,255,255,0.08);}' +
       '.rzk-header-poster img{width:100%;display:block;}' +
       '.rzk-header-info{flex:1;min-width:0;}' +
       '.rzk-header-title{font-size:1.7em;font-weight:700;line-height:1.2;}' +
       '.rzk-header-orig{font-size:1.05em;opacity:0.72;margin-top:0.25em;}' +
-      '.rzk-header-tags{display:flex;flex-wrap:wrap;gap:0.5em;margin-top:0.65em;}' +
+      '.rzk-header-tags{display:flex;flex-wrap:wrap;margin-top:0.65em;}' +
+      '.rzk-header-tags>*{margin:0 0.5em 0.5em 0;}' +
       '.rzk-tag{padding:0.25em 0.65em;border-radius:0.35em;background:rgba(255,255,255,0.12);font-size:0.9em;}' +
       '.rzk-header-desc{margin-top:0.8em;line-height:1.45;opacity:0.88;font-size:0.98em;max-height:7.5em;overflow:hidden;}' +
-      '.rzk-seasons{display:flex;flex-wrap:wrap;gap:0.55em;margin-bottom:1em;}' +
-      '.rzk-episodes{display:flex;flex-direction:column;gap:0.55em;}' +
-      '.rzk-ep{display:flex;align-items:center;justify-content:space-between;gap:1em;padding:0.85em 1.1em;border-radius:0.55em;background:rgba(255,255,255,0.08);cursor:pointer;transition:background 0.15s,transform 0.15s;}' +
+      '.rzk-seasons{display:flex;flex-wrap:wrap;margin-bottom:1em;}' +
+      '.rzk-seasons>*{margin:0 0.55em 0.55em 0;}' +
+      '.rzk-episodes{display:flex;flex-direction:column;}' +
+      '.rzk-episodes>*{margin-bottom:0.55em;}' +
+      '.rzk-ep{display:flex;align-items:center;justify-content:space-between;padding:0.85em 1.1em;border-radius:0.55em;background:rgba(255,255,255,0.08);cursor:pointer;transition:background 0.15s,transform 0.15s;}' +
       '.rzk-ep.focus{background:#fff;color:#000;transform:scale(1.01);}' +
       '.rzk-ep-main{flex:1;min-width:0;}' +
       '.rzk-ep-title{font-size:1.08em;font-weight:600;}' +
       '.rzk-ep-sub{font-size:0.86em;opacity:0.72;margin-top:0.2em;}' +
-      '.rzk-ep-right{display:flex;align-items:center;gap:0.6em;flex-shrink:0;}' +
+      '.rzk-ep-right{display:flex;align-items:center;flex-shrink:0;}' +
+      '.rzk-ep-right>*{margin-left:0.6em;}' +
       '.rzk-ep-time{margin-top:0.45em;}';
 
     $('head').append('<style id="rezka-ag-plugin-styles">' + css + '</style>');
@@ -1255,6 +1286,8 @@
     wrap.append(grid);
     wrap.append(moreWrap);
     scroll.append(wrap);
+    // Limit the scroll area to the screen, otherwise the list never scrolls
+    scroll.minus();
 
     function setFocusCollection() {
       Lampa.Controller.collectionSet(scroll.render());
@@ -1607,6 +1640,8 @@
     wrap.append(episodesBox);
     wrap.append(emptyBox);
     scroll.append(wrap);
+    // Limit the scroll area to the screen, otherwise the list never scrolls
+    scroll.minus();
 
     function setFocusCollection() {
       Lampa.Controller.collectionSet(scroll.render());
@@ -1796,7 +1831,7 @@
     function proxyMediaUrl(url, meta, qualityLabel, forceMp4) {
       if (!url) return url;
       var proxy = getProxy();
-      if (!proxy) return url;
+      if (!proxy || isLanProxy(proxy)) return url;
       var isVercelProxy = proxy.indexOf('/api/proxy?url=') !== -1;
       var isHls = !forceMp4 && (url.indexOf('.m3u8') !== -1 || url.indexOf(':hls:') !== -1);
       var isMp4 = forceMp4 || (!isHls && url.indexOf('.mp4') !== -1);
