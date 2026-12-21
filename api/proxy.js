@@ -1,18 +1,25 @@
-// Vercel Serverless CORS & HLS Proxy for Lampa Rezka.ag plugin
-// Runs in arn1 (Stockholm) to bypass HDRezka geo-blocks (DE/US/RU/UA/NL) and browser CORS.
-// Also rewrites HLS (.m3u8) playlists so IP-bound stream.voidboost.one segments play on any TV.
+// Vercel Edge Runtime CORS & Streaming HLS Proxy for Lampa Rezka.ag plugin
+// Pinned to arn1 (Stockholm) to bypass HDRezka geo-blocks and browser CORS.
+// Streams video segments directly without the 4.5 MB Node Serverless payload limit.
 
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With, Accept, Accept-Language, Range');
-  res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
-  res.setHeader('Access-Control-Max-Age', '86400');
+export const config = {
+  runtime: 'edge',
+  regions: ['arn1']
+};
+
+function makeCorsHeaders(extra) {
+  const h = new Headers(extra || {});
+  h.set('Access-Control-Allow-Origin', '*');
+  h.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  h.set('Access-Control-Allow-Headers', 'Content-Type, X-Requested-With, Accept, Accept-Language, Range');
+  h.set('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
+  h.set('Access-Control-Max-Age', '86400');
+  return h;
 }
 
 function isPrivateOrBlockedHost(hostname) {
   if (!hostname) return true;
-  var h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h === '::1' || h === '0.0.0.0') return true;
   if (h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.localhost')) return true;
 
@@ -22,10 +29,10 @@ function isPrivateOrBlockedHost(hostname) {
     }
   }
 
-  var ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (ipv4) {
-    var a = parseInt(ipv4[1], 10);
-    var b = parseInt(ipv4[2], 10);
+    const a = parseInt(ipv4[1], 10);
+    const b = parseInt(ipv4[2], 10);
     if (a === 10 || a === 127 || a === 0) return true;
     if (a === 169 && b === 254) return true;
     if (a === 192 && b === 168) return true;
@@ -36,69 +43,27 @@ function isPrivateOrBlockedHost(hostname) {
   return false;
 }
 
-async function readPostBody(req) {
-  if (typeof req.body === 'string') return req.body;
-  if (Buffer.isBuffer(req.body)) return req.body.toString('utf8');
-  if (req.body && typeof req.body === 'object') {
-    var params = new URLSearchParams();
-    for (var key of Object.keys(req.body)) {
-      var val = req.body[key];
-      if (Array.isArray(val)) {
-        for (var v of val) params.append(key, String(v));
-      } else if (val !== undefined && val !== null) {
-        params.append(key, String(val));
-      }
-    }
-    return params.toString();
-  }
-
-  return await new Promise(function (resolve, reject) {
-    var chunks = [];
-    req.on('data', function (chunk) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    });
-    req.on('end', function () {
-      resolve(Buffer.concat(chunks).toString('utf8'));
-    });
-    req.on('error', reject);
-  });
+function wrapHlsUrl(absUrl, originBase) {
+  const isPlaylist = absUrl.toLowerCase().indexOf('.m3u8') !== -1;
+  const route = isPlaylist ? '/api/hls/playlist.m3u8?url=' : '/api/hls/segment.ts?url=';
+  return originBase + route + encodeURIComponent(absUrl);
 }
 
-function extractTargetUrl(req) {
-  if (req.query && typeof req.query.url === 'string') {
-    return req.query.url;
-  }
-  try {
-    var full = new URL(req.url || '/', 'https://localhost');
-    return full.searchParams.get('url') || '';
-  } catch (e) {
-    return '';
-  }
-}
-
-function getProxyBase(req) {
-  var host = (req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) || '';
-  if (!host) return '/api/proxy?url=';
-  var proto = (req.headers && req.headers['x-forwarded-proto']) || 'https';
-  return proto + '://' + host + '/api/proxy?url=';
-}
-
-function rewriteM3u8(text, baseUrl, proxyBase) {
-  var lines = text.split(/\r?\n/);
-  var out = [];
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i];
-    var trimmed = line.trim();
+function rewriteM3u8(text, baseUrl, originBase) {
+  const lines = text.split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
     if (!trimmed) {
       out.push(line);
       continue;
     }
     if (trimmed.charAt(0) === '#') {
-      // Rewrite URI="..." inside EXT-X-KEY / EXT-X-MEDIA / EXT-X-MAP
-      var rewrittenTag = line.replace(/URI="([^"]+)"/g, function (match, uri) {
+      const rewrittenTag = line.replace(/URI="([^"]+)"/g, function (match, uri) {
         try {
-          var abs = new URL(uri, baseUrl).toString();
-          return 'URI="' + proxyBase + encodeURIComponent(abs) + '"';
+          const abs = new URL(uri, baseUrl).toString();
+          return 'URI="' + wrapHlsUrl(abs, originBase) + '"';
         } catch (e) {
           return match;
         }
@@ -107,8 +72,8 @@ function rewriteM3u8(text, baseUrl, proxyBase) {
       continue;
     }
     try {
-      var absUrl = new URL(trimmed, baseUrl).toString();
-      out.push(proxyBase + encodeURIComponent(absUrl));
+      const absUrl = new URL(trimmed, baseUrl).toString();
+      out.push(wrapHlsUrl(absUrl, originBase));
     } catch (e) {
       out.push(line);
     }
@@ -116,121 +81,121 @@ function rewriteM3u8(text, baseUrl, proxyBase) {
   return out.join('\n');
 }
 
-module.exports = async function handler(req, res) {
-  setCorsHeaders(res);
-
+export default async function handler(req) {
   if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.end();
-    return;
+    return new Response(null, { status: 204, headers: makeCorsHeaders() });
   }
 
   if (req.method !== 'GET' && req.method !== 'POST') {
-    res.statusCode = 405;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ error: 'Method not allowed' }));
-    return;
+    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
+      status: 405,
+      headers: makeCorsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
+    });
   }
 
-  var target = extractTargetUrl(req).trim();
+  const reqUrl = new URL(req.url);
+  const target = (reqUrl.searchParams.get('url') || '').trim();
   if (!target) {
-    res.statusCode = 400;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ error: 'Missing url query parameter' }));
-    return;
+    return new Response(JSON.stringify({ error: 'Missing url query parameter' }), {
+      status: 400,
+      headers: makeCorsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
+    });
   }
 
-  var parsed;
+  let parsed;
   try {
     parsed = new URL(target);
   } catch (e) {
-    res.statusCode = 400;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ error: 'Invalid target URL' }));
-    return;
+    return new Response(JSON.stringify({ error: 'Invalid target URL' }), {
+      status: 400,
+      headers: makeCorsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
+    });
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    res.statusCode = 400;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ error: 'Only http and https URLs are allowed' }));
-    return;
+    return new Response(JSON.stringify({ error: 'Only http and https URLs are allowed' }), {
+      status: 400,
+      headers: makeCorsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
+    });
   }
 
   if (isPrivateOrBlockedHost(parsed.hostname)) {
-    res.statusCode = 403;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({ error: 'Target host is not allowed' }));
-    return;
+    return new Response(JSON.stringify({ error: 'Target host is not allowed' }), {
+      status: 403,
+      headers: makeCorsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
+    });
   }
 
-  var upstreamHeaders = {
+  const upstreamHeaders = new Headers({
     'User-Agent': 'Lampa/1.0',
     'Accept': '*/*',
     'Accept-Language': 'ru-RU,ru;q=0.9',
     'Referer': parsed.origin + '/',
     'Origin': parsed.origin
-  };
+  });
 
-  if (req.method === 'GET' && req.headers && req.headers.range) {
-    upstreamHeaders['Range'] = req.headers.range;
+  const rangeHeader = req.headers.get('range');
+  if (req.method === 'GET' && rangeHeader) {
+    upstreamHeaders.set('Range', rangeHeader);
   }
 
-  var fetchOptions = {
+  const fetchInit = {
     method: req.method,
     headers: upstreamHeaders,
     redirect: 'follow'
   };
 
   if (req.method === 'POST') {
-    try {
-      var body = await readPostBody(req);
-      fetchOptions.body = body;
-      upstreamHeaders['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
-      upstreamHeaders['X-Requested-With'] = 'XMLHttpRequest';
-    } catch (e) {
-      res.statusCode = 400;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ error: 'Failed to read request body' }));
-      return;
-    }
+    const bodyText = await req.text();
+    fetchInit.body = bodyText;
+    upstreamHeaders.set('Content-Type', 'application/x-www-form-urlencoded; charset=UTF-8');
+    upstreamHeaders.set('X-Requested-With', 'XMLHttpRequest');
   }
 
   try {
-    var upstream = await fetch(parsed.toString(), fetchOptions);
-    var contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-    var isM3u8 =
+    const upstream = await fetch(parsed.toString(), fetchInit);
+    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    const isM3u8 =
       contentType.toLowerCase().indexOf('mpegurl') !== -1 ||
       parsed.pathname.toLowerCase().endsWith('.m3u8');
 
-    setCorsHeaders(res);
-    res.statusCode = upstream.status;
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Cache-Control', 'no-store');
-
-    var acceptRanges = upstream.headers.get('accept-ranges');
-    var contentRange = upstream.headers.get('content-range');
-    if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
-    if (contentRange) res.setHeader('Content-Range', contentRange);
-
-    if (isM3u8 && upstream.ok) {
-      var playlistText = await upstream.text();
-      var rewritten = rewriteM3u8(playlistText, upstream.url || parsed.toString(), getProxyBase(req));
-      res.end(rewritten);
-      return;
+    if (upstream.status >= 400 || req.method === 'POST' || isM3u8) {
+      console.log('[proxy]', req.method, upstream.status, parsed.hostname, parsed.pathname.slice(0, 60));
     }
 
-    var arrayBuf = await upstream.arrayBuffer();
-    var buf = Buffer.from(arrayBuf);
-    res.setHeader('Content-Length', String(buf.length));
-    res.end(buf);
+    const respHeaders = makeCorsHeaders({
+      'Content-Type': isM3u8 ? 'application/vnd.apple.mpegurl; charset=utf-8' : contentType,
+      'Cache-Control': 'no-store'
+    });
+
+    const acceptRanges = upstream.headers.get('accept-ranges');
+    const contentRange = upstream.headers.get('content-range');
+    const contentLength = upstream.headers.get('content-length');
+    if (acceptRanges) respHeaders.set('Accept-Ranges', acceptRanges);
+    if (contentRange) respHeaders.set('Content-Range', contentRange);
+
+    if (isM3u8 && upstream.ok) {
+      const playlistText = await upstream.text();
+      const proto = req.headers.get('x-forwarded-proto') || reqUrl.protocol.replace(':', '') || 'https';
+      const host = req.headers.get('x-forwarded-host') || req.headers.get('host') || reqUrl.host;
+      const originBase = proto + '://' + host;
+      const rewritten = rewriteM3u8(playlistText, upstream.url || parsed.toString(), originBase);
+      return new Response(rewritten, { status: upstream.status, headers: respHeaders });
+    }
+
+    if (contentLength) respHeaders.set('Content-Length', contentLength);
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: respHeaders
+    });
   } catch (err) {
-    setCorsHeaders(res);
-    res.statusCode = 502;
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.end(JSON.stringify({
+    console.error('[proxy-err]', parsed.hostname, err && err.message ? err.message : String(err));
+    return new Response(JSON.stringify({
       error: 'Upstream request failed',
       message: err && err.message ? err.message : String(err)
-    }));
+    }), {
+      status: 502,
+      headers: makeCorsHeaders({ 'Content-Type': 'application/json; charset=utf-8' })
+    });
   }
-};
+}

@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'rezka_ag';
   var PLUGIN_NAME = 'Rezka.ag';
-  var PLUGIN_VERSION = '1.1.1';
+  var PLUGIN_VERSION = '1.2.0';
 
   var STORAGE_QUALITY_KEY = 'rezka_ag_quality';
   var STORAGE_MIRROR_KEY = 'rezka_ag_mirror';
@@ -265,7 +265,7 @@
       if (!chunk) continue;
       var m = chunk.match(/^\[([^\]]+)\](.+)$/);
       if (!m) continue;
-      var label = m[1].trim();
+      var label = stripTags(m[1]).trim();
       var urlsPart = m[2].trim();
       var variants = urlsPart.split(/\s+or\s+/i);
       var hls = '';
@@ -1736,7 +1736,18 @@
       if (!url) return url;
       var proxy = getProxy();
       if (!proxy) return url;
-      if (url.indexOf('.m3u8') !== -1 || url.indexOf('.vtt') !== -1 || url.indexOf('.srt') !== -1) {
+      var isHls = url.indexOf('.m3u8') !== -1 || url.indexOf(':hls:') !== -1;
+      var isSub = url.indexOf('.vtt') !== -1 || url.indexOf('.srt') !== -1;
+      if (isHls) {
+        if (proxy.indexOf('/api/proxy?url=') !== -1) {
+          return proxy.replace('/api/proxy?url=', '/api/hls/playlist.m3u8?url=') + encodeURIComponent(url);
+        }
+        return applyProxyUrl(url, proxy);
+      }
+      if (isSub) {
+        if (proxy.indexOf('/api/proxy?url=') !== -1) {
+          return proxy.replace('/api/proxy?url=', '/api/sub/subs.vtt?url=') + encodeURIComponent(url);
+        }
         return applyProxyUrl(url, proxy);
       }
       return url;
@@ -1781,6 +1792,8 @@
         title: title,
         url: proxyMediaUrl(chosen.url),
         quality: buildQualityMapForPlayer(parsedStreams),
+        hls_type: 'hlsjs',
+        hls_manifest_timeout: 20000,
         timeline: Lampa.Timeline ? Lampa.Timeline.view(timelineHash) : undefined
       };
 
@@ -1824,6 +1837,8 @@
             title: title,
             url: proxyMediaUrl(sel.url),
             quality: buildQualityMapForPlayer(parsedStreams),
+            hls_type: 'hlsjs',
+            hls_manifest_timeout: 20000,
             timeline: Lampa.Timeline ? Lampa.Timeline.view(timelineHash) : undefined
           };
           if (subtitles && subtitles.length) {
@@ -2119,6 +2134,8 @@
                 title: fullTitle,
                 url: proxyMediaUrl(chosen.url),
                 quality: buildQualityMapForPlayer(data.streams),
+                hls_type: 'hlsjs',
+                hls_manifest_timeout: 20000,
                 timeline: Lampa.Timeline ? Lampa.Timeline.view(hash) : undefined
               };
               if (data.subtitles && data.subtitles.length) {

@@ -2,6 +2,20 @@
   "regions": [
     "arn1"
   ],
+  "rewrites": [
+    {
+      "source": "/api/hls/playlist.m3u8",
+      "destination": "/api/proxy"
+    },
+    {
+      "source": "/api/hls/segment.ts",
+      "destination": "/api/proxy"
+    },
+    {
+      "source": "/api/sub/subs.vtt",
+      "destination": "/api/proxy"
+    }
+  ],
   "headers": [
     {
       "source": "/rezka_ag.js",
@@ -16,7 +30,7 @@
         },
         {
           "key": "Cache-Control",
-          "value": "public, max-age=60"
+          "value": "no-cache, no-store, must-revalidate"
         }
       ]
     }
