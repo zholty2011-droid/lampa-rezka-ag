@@ -48,6 +48,15 @@ function isPrivateOrBlockedHost(hostname) {
   return false;
 }
 
+function resolveHlsUrl(ref, baseUrl) {
+  const r = String(ref || '').trim();
+  if (/^https?:\/\//i.test(r)) return r;
+  if (r.indexOf('//') === 0) return new URL(baseUrl).protocol + r;
+  if (r.charAt(0) === '/') return new URL(baseUrl).origin + r;
+  const clean = String(baseUrl).split('#')[0].split('?')[0];
+  return clean.slice(0, clean.lastIndexOf('/') + 1) + r.replace(/^\.\//, '');
+}
+
 function stripTags(str) {
   return String(str || '').replace(/<[^>]*>/g, '');
 }
@@ -262,7 +271,7 @@ function rewriteM3u8(text, baseUrl, originBase, meta) {
     if (trimmed.charAt(0) === '#') {
       const rewrittenTag = line.replace(/URI="([^"]+)"/g, function (match, uri) {
         try {
-          const abs = new URL(uri, baseUrl).toString();
+          const abs = resolveHlsUrl(uri, baseUrl);
           return 'URI="' + wrapHlsUrl(abs, originBase, meta, uri) + '"';
         } catch (e) {
           return match;
@@ -272,7 +281,7 @@ function rewriteM3u8(text, baseUrl, originBase, meta) {
       continue;
     }
     try {
-      const absUrl = new URL(trimmed, baseUrl).toString();
+      const absUrl = resolveHlsUrl(trimmed, baseUrl);
       out.push(wrapHlsUrl(absUrl, originBase, meta, trimmed));
     } catch (e) {
       out.push(line);
@@ -426,7 +435,7 @@ export default async function handler(req) {
     if (cached) {
       try {
         if (meta.seg && cached.segBaseUrl) {
-          effectiveParsed = new URL(meta.seg, cached.segBaseUrl);
+          effectiveParsed = new URL(resolveHlsUrl(meta.seg, cached.segBaseUrl));
         } else if (!meta.seg && cached.mp4Url && reqUrl.pathname.indexOf('/api/hls/video.mp4') !== -1) {
           effectiveParsed = new URL(cached.mp4Url);
         }
@@ -468,7 +477,7 @@ export default async function handler(req) {
           const resolvedBase = m3u8Res.url || fresh.m3u8Url;
           fresh.segBaseUrl = resolvedBase;
           setCached(getCacheKey(meta), fresh);
-          healedUrl = new URL(meta.seg, resolvedBase).toString();
+          healedUrl = resolveHlsUrl(meta.seg, resolvedBase);
         } else if (fresh.mp4Url) {
           healedUrl = fresh.mp4Url;
         }
