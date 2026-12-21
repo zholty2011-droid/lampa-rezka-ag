@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'rezka_ag';
   var PLUGIN_NAME = 'Rezka.ag';
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '1.1.1';
 
   var STORAGE_QUALITY_KEY = 'rezka_ag_quality';
   var STORAGE_MIRROR_KEY = 'rezka_ag_mirror';
@@ -1732,13 +1732,35 @@
       headerBox.append($(html));
     }
 
+    function proxyMediaUrl(url) {
+      if (!url) return url;
+      var proxy = getProxy();
+      if (!proxy) return url;
+      if (url.indexOf('.m3u8') !== -1 || url.indexOf('.vtt') !== -1 || url.indexOf('.srt') !== -1) {
+        return applyProxyUrl(url, proxy);
+      }
+      return url;
+    }
+
+    function proxySubtitlesList(subs) {
+      if (!subs || !subs.length) return subs;
+      var out = [];
+      for (var i = 0; i < subs.length; i++) {
+        out.push({
+          label: subs[i].label,
+          url: proxyMediaUrl(subs[i].url)
+        });
+      }
+      return out;
+    }
+
     function buildQualityMapForPlayer(parsedStreams) {
       var qMap = {};
       if (!parsedStreams || !parsedStreams.qualities) return qMap;
       for (var i = 0; i < parsedStreams.qualities.length; i++) {
         var q = parsedStreams.qualities[i];
         if (parsedStreams.map[q] && parsedStreams.map[q].url) {
-          qMap[q] = parsedStreams.map[q].url;
+          qMap[q] = proxyMediaUrl(parsedStreams.map[q].url);
         }
       }
       return qMap;
@@ -1757,13 +1779,13 @@
 
       var playObj = {
         title: title,
-        url: chosen.url,
+        url: proxyMediaUrl(chosen.url),
         quality: buildQualityMapForPlayer(parsedStreams),
         timeline: Lampa.Timeline ? Lampa.Timeline.view(timelineHash) : undefined
       };
 
       if (subtitles && subtitles.length) {
-        playObj.subtitles = subtitles;
+        playObj.subtitles = proxySubtitlesList(subtitles);
       }
 
       Lampa.Player.play(playObj);
@@ -1800,12 +1822,12 @@
         onSelect: function (sel) {
           var playObj = {
             title: title,
-            url: sel.url,
+            url: proxyMediaUrl(sel.url),
             quality: buildQualityMapForPlayer(parsedStreams),
             timeline: Lampa.Timeline ? Lampa.Timeline.view(timelineHash) : undefined
           };
           if (subtitles && subtitles.length) {
-            playObj.subtitles = subtitles;
+            playObj.subtitles = proxySubtitlesList(subtitles);
           }
           Lampa.Player.play(playObj);
           Lampa.Player.playlist(playlistItems && playlistItems.length ? playlistItems : [playObj]);
@@ -2073,7 +2095,7 @@
                       fetchEpisodeStream(activeTranslator, pEp.season, pEp.episode, function (d) {
                         var picked = pickStream(d.streams, getPreferredQuality());
                         if (picked && picked.url) {
-                          call(picked.url);
+                          call(proxyMediaUrl(picked.url));
                         } else {
                           call('');
                         }
@@ -2095,12 +2117,12 @@
               }
               var curObj = {
                 title: fullTitle,
-                url: chosen.url,
+                url: proxyMediaUrl(chosen.url),
                 quality: buildQualityMapForPlayer(data.streams),
                 timeline: Lampa.Timeline ? Lampa.Timeline.view(hash) : undefined
               };
               if (data.subtitles && data.subtitles.length) {
-                curObj.subtitles = data.subtitles;
+                curObj.subtitles = proxySubtitlesList(data.subtitles);
               }
               var pl = buildSeasonPlaylist(curObj);
               Lampa.Player.play(curObj);
