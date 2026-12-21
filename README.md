@@ -1,2 +1,16 @@
-# lampa-rezka-ag
-Lampa TV plugin for rezka.ag (HDRezka)
+# Lampa: плагин для rezka.ag (HDRezka)
+
+Плагин для [Lampa](https://github.com/yumata/lampa) — просмотр фильмов, сериалов, мультфильмов и аниме с rezka.ag.
+
+## Установка
+1. Откройте Lampa → **Настройки → Расширения → Добавить плагин**.
+2. Вставьте ссылку:
+```
+https://cdn.jsdelivr.net/gh/zholty2011-droid/lampa-rezka-ag@main/rezka_ag.js
+```
+3. Перезапустите Lampa. В боковом меню появится раздел **Rezka.ag**, а в карточках — кнопка **Rezka.ag**.
+
+## Возможности
+- Каталог (Новинки, Фильмы, Сериалы, Мультфильмы, Аниме) и поиск
+- Выбор озвучки, сезонов и серий, субтитры, выбор качества
+- Зеркала rezka.ag / hdrezka.ag / hdrezka.me или свой адрес, опциональный CORS-прокси для браузерной Lampa
