@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'rezka_ag';
   var PLUGIN_NAME = 'Rezka.ag';
-  var PLUGIN_VERSION = '1.2.3';
+  var PLUGIN_VERSION = '1.2.4';
 
   var STORAGE_QUALITY_KEY = 'rezka_ag_quality';
   var STORAGE_MIRROR_KEY = 'rezka_ag_mirror';
@@ -247,6 +247,10 @@
     return base64DecodeUtf8(body);
   }
 
+  function isPremiumChunk(chunk) {
+    return /^\s*\[[^\]]*pjs-prem-quality/.test(chunk);
+  }
+
   function parseStreams(rawUrl) {
     var result = {
       map: {},
@@ -260,11 +264,18 @@
     if (!decoded) return result;
 
     var parts = decoded.split(',');
+    var hasFree = false;
+    var k;
+    for (k = 0; k < parts.length; k++) {
+      if (/^\s*\[[^\]]+\]/.test(parts[k]) && !isPremiumChunk(parts[k])) hasFree = true;
+    }
     for (var i = 0; i < parts.length; i++) {
       var chunk = parts[i].trim();
       if (!chunk) continue;
       var m = chunk.match(/^\[([^\]]+)\](.+)$/);
       if (!m) continue;
+      // Premium-only qualities return a one-minute promo clip, and the player may pick them by itself
+      if (hasFree && isPremiumChunk(chunk)) continue;
       var label = stripTags(m[1]).trim();
       var urlsPart = m[2].trim();
       var variants = urlsPart.split(/\s+or\s+/i);
