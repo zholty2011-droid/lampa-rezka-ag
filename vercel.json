@@ -4,11 +4,19 @@
   ],
   "rewrites": [
     {
+      "source": "/api/hls/play.m3u8",
+      "destination": "/api/proxy"
+    },
+    {
       "source": "/api/hls/playlist.m3u8",
       "destination": "/api/proxy"
     },
     {
       "source": "/api/hls/segment.ts",
+      "destination": "/api/proxy"
+    },
+    {
+      "source": "/api/hls/video.mp4",
       "destination": "/api/proxy"
     },
     {
