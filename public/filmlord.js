@@ -6,7 +6,7 @@
 
   var PLUGIN_ID = 'filmlord';
   var PLUGIN_NAME = 'FilmLord';
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '1.2.0';
 
   var BASE = 'https://filmlord.tv';
   var STORAGE_QUALITY = 'filmlord_quality';
@@ -111,9 +111,9 @@
   function buildCatalogUrl(category, page) {
     var path = category && category.path ? category.path : '/';
     if (path.charAt(0) !== '/') path = '/' + path;
-    if (path.charAt(path.length - 1) !== '/') path += '/';
+    path = path.replace(/\/+$/, '');
     var p = parseInt(page, 10) || 1;
-    return BASE + (p > 1 ? path + 'page/' + p + '/' : path);
+    return BASE + (p > 1 ? (path || '') + '/page/' + p + '/' : (path || '') + '/');
   }
 
   function buildSearchUrl(query, page) {
@@ -140,68 +140,107 @@
     var links = doc.querySelectorAll('a[href]');
     var next = '';
     var maxPage = currentPage || 1;
+    var current = currentPage || 1;
+
     for (var i = 0; i < links.length; i++) {
-      var a = links[i];
-      var href = absoluteUrl(a.getAttribute('href'), baseUrl);
-      if (!href || href.indexOf(BASE) !== 0) continue;
-      var text = clean(a.textContent).toLowerCase().replace(/ё/g, 'е');
+      var anchor = links[i];
+      var href = absoluteUrl(anchor.getAttribute('href'), baseUrl);
+      if (!href || !/^https?:\/\/(?:www\.)?filmlord\.tv\//i.test(href)) continue;
+
+      var text = clean(anchor.textContent).toLowerCase().replace(/ё/g, 'е');
       var match = href.match(/\/page\/(\d+)\/?(?:[?#].*)?$/);
       if (match) {
         var number = parseInt(match[1], 10);
         if (number > maxPage) maxPage = number;
-        if (number === (currentPage || 1) + 1) next = href;
+        if (number === current + 1) next = href;
       }
-      if (/загрузить еще|следующая|далее|next/i.test(text) && href !== baseUrl) next = href;
+
+      if (/загрузить еще|следующая|далее|next/i.test(text) && href !== baseUrl) {
+        next = href;
+      }
     }
+
     return {
       nextUrl: next,
-      currentPage: currentPage || 1,
+      currentPage: current,
       totalPages: maxPage,
-      hasNext: !!next || maxPage > (currentPage || 1)
+      hasNext: !!next || maxPage > current
     };
   }
-
   function parseCatalogHtml(html, baseUrl, currentPage) {
     var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
     var links = doc.querySelectorAll('a[href]');
     var items = [];
     var seen = {};
+    var posters = {};
+
+    function isFilmUrl(href) {
+      return /^https?:\/\/(?:www\.)?filmlord\.tv\/[^?#]+\.html(?:[?#].*)?$/i.test(href);
+    }
+
+    // FilmLord can place the poster and title in two different anchors to the same URL.
+    for (var p = 0; p < links.length; p++) {
+      var posterLink = links[p];
+      var posterHref = absoluteUrl(posterLink.getAttribute('href'), baseUrl);
+      if (!isFilmUrl(posterHref)) continue;
+
+      var posterImage = posterLink.querySelector('img');
+      if (posterImage) {
+        var posterValue = imageFrom(posterImage, baseUrl);
+        if (posterValue && !posters[posterHref]) posters[posterHref] = posterValue;
+      }
+    }
 
     for (var i = 0; i < links.length; i++) {
       var anchor = links[i];
       var href = absoluteUrl(anchor.getAttribute('href'), baseUrl);
-      if (!/\.html(?:$|[?#])/i.test(href)) continue;
-      if (href.indexOf('filmlord.tv/') === -1) continue;
-      if (seen[href]) continue;
+      if (!isFilmUrl(href) || seen[href]) continue;
 
-      var title = clean(anchor.getAttribute('title') || anchor.textContent);
       var image = anchor.querySelector('img');
-      var node = anchor;
+      var poster = image ? imageFrom(image, baseUrl) : (posters[href] || '');
+      var title = clean(anchor.getAttribute('title') || anchor.textContent);
+      var node = anchor.parentElement;
       var depth = 0;
 
-      while ((!image || !title) && node && node !== doc.body && depth < 7) {
-        node = node.parentElement;
-        depth++;
-        if (!node) break;
-        if (!image) image = node.querySelector('img');
+      while ((!poster || !title) && node && node !== doc.body && depth < 6) {
+        var detailLinks = node.querySelectorAll('a[href]');
+        var detailCount = 0;
+        for (var d = 0; d < detailLinks.length; d++) {
+          var detailHref = absoluteUrl(detailLinks[d].getAttribute('href'), baseUrl);
+          if (isFilmUrl(detailHref)) detailCount++;
+        }
+        // Do not climb out of a card into a grid containing multiple movies.
+        if (detailCount > 1) break;
+
+        if (!poster) {
+          var nearbyImage = node.querySelector('img');
+          if (nearbyImage) poster = imageFrom(nearbyImage, baseUrl);
+        }
         if (!title) {
-          var titleNode = node.querySelector('h2,h3,.title,.name,[itemprop="name"]');
+          var titleNode = node.querySelector('h2,h3,h4,.title,.name,[itemprop="name"]');
           if (titleNode) title = clean(titleNode.textContent);
         }
+        if (poster && title) break;
+
+        node = node.parentElement;
+        depth++;
       }
 
       if (!title && image) title = clean(image.getAttribute('alt') || image.getAttribute('title'));
-      var poster = imageFrom(image, baseUrl);
-      if (!title || !poster || /(?:logo|favicon)/i.test(poster)) continue;
+      if (!title) title = clean(anchor.textContent);
+      if (!title) continue;
 
-      var context = clean((node && node.textContent) || anchor.parentElement && anchor.parentElement.textContent);
+      var contextNode = node || anchor.parentElement || anchor;
+      var context = clean(contextNode.textContent);
+      if (context.length > 420) context = clean(anchor.parentElement && anchor.parentElement.textContent);
+
       var yearMatch = context.match(/\b(?:19|20)\d{2}\b/);
       var ratingMatch = context.match(/\b([0-9]\.[0-9]{1,2})\b/);
       seen[href] = true;
       items.push({
         url: href,
         title: title,
-        poster: poster,
+        poster: poster || posters[href] || '',
         year: yearMatch ? yearMatch[0] : '',
         rating: ratingMatch ? ratingMatch[1] : '',
         info: context
@@ -211,7 +250,6 @@
     var paging = extractPagination(doc, baseUrl, currentPage || 1);
     return { items: items, paging: paging, document: doc };
   }
-
   function findTextByLabel(doc, label) {
     // Use leaf-like metadata elements; broad DIVs often include the whole page.
     var nodes = doc.querySelectorAll('li,p,span,td,strong,b');
@@ -444,6 +482,107 @@
     return values;
   }
 
+  // PlayerJS #h stream decoder; self-contained and ES5-compatible for TV WebViews.
+  var FL_B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+  function flBase64EncodeAscii(value) {
+    var out = '';
+    var i = 0;
+    while (i < value.length) {
+      var c1 = value.charCodeAt(i++) & 255;
+      if (i === value.length) {
+        out += FL_B64_CHARS.charAt(c1 >> 2);
+        out += FL_B64_CHARS.charAt((c1 & 3) << 4) + '==';
+        break;
+      }
+      var c2 = value.charCodeAt(i++) & 255;
+      if (i === value.length) {
+        out += FL_B64_CHARS.charAt(c1 >> 2);
+        out += FL_B64_CHARS.charAt(((c1 & 3) << 4) | ((c2 & 240) >> 4));
+        out += FL_B64_CHARS.charAt((c2 & 15) << 2) + '=';
+        break;
+      }
+      var c3 = value.charCodeAt(i++) & 255;
+      out += FL_B64_CHARS.charAt(c1 >> 2);
+      out += FL_B64_CHARS.charAt(((c1 & 3) << 4) | ((c2 & 240) >> 4));
+      out += FL_B64_CHARS.charAt(((c2 & 15) << 2) | ((c3 & 192) >> 6));
+      out += FL_B64_CHARS.charAt(c3 & 63);
+    }
+    return out;
+  }
+
+  function flBase64DecodeUtf8(value) {
+    var input = String(value || '').replace(/[^A-Za-z0-9+/=]/g, '');
+    var bytes = [];
+    var i = 0;
+    while (i < input.length) {
+      var e1 = FL_B64_CHARS.indexOf(input.charAt(i++));
+      var e2 = FL_B64_CHARS.indexOf(input.charAt(i++));
+      var e3 = i < input.length ? FL_B64_CHARS.indexOf(input.charAt(i++)) : -1;
+      var e4 = i < input.length ? FL_B64_CHARS.indexOf(input.charAt(i++)) : -1;
+      if (e1 < 0 || e2 < 0) break;
+      bytes.push((e1 << 2) | (e2 >> 4));
+      if (e3 >= 0) bytes.push(((e2 & 15) << 4) | (e3 >> 2));
+      if (e4 >= 0 && e3 >= 0) bytes.push(((e3 & 3) << 6) | e4);
+    }
+
+    var out = '';
+    var j = 0;
+    while (j < bytes.length) {
+      var b1 = bytes[j++];
+      if (b1 < 128) {
+        out += String.fromCharCode(b1);
+      } else if (b1 >= 192 && b1 < 224 && j < bytes.length) {
+        var b2 = bytes[j++];
+        out += String.fromCharCode(((b1 & 31) << 6) | (b2 & 63));
+      } else if (b1 >= 224 && b1 < 240 && j + 1 < bytes.length) {
+        var b2b = bytes[j++];
+        var b3 = bytes[j++];
+        out += String.fromCharCode(((b1 & 15) << 12) | ((b2b & 63) << 6) | (b3 & 63));
+      } else if (b1 >= 240 && j + 2 < bytes.length) {
+        var b2c = bytes[j++];
+        var b3c = bytes[j++];
+        var b4 = bytes[j++];
+        var cp = ((b1 & 7) << 18) | ((b2c & 63) << 12) | ((b3c & 63) << 6) | (b4 & 63);
+        cp -= 0x10000;
+        out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 1023));
+      }
+    }
+    return out;
+  }
+
+  var FL_PLAYER_TRASH_TOKENS = (function () {
+    var symbols = ['@', '#', '!', '^', '$'];
+    var tokens = [];
+    var i, j, k;
+    for (i = 0; i < symbols.length; i++) {
+      for (j = 0; j < symbols.length; j++) {
+        for (k = 0; k < symbols.length; k++) {
+          tokens.push(flBase64EncodeAscii(symbols[i] + symbols[j] + symbols[k]));
+        }
+      }
+    }
+    for (i = 0; i < symbols.length; i++) {
+      for (j = 0; j < symbols.length; j++) {
+        tokens.push(flBase64EncodeAscii(symbols[i] + symbols[j]));
+      }
+    }
+    return tokens;
+  })();
+
+  function clearPlayerTrash(data) {
+    if (!data || typeof data !== 'string') return '';
+    var raw = data.trim();
+    if (raw.indexOf('#h') !== 0) return raw;
+    var body = raw.slice(2).replace(/\/\/_\/\//g, '');
+    for (var i = 0; i < FL_PLAYER_TRASH_TOKENS.length; i++) {
+      if (body.indexOf(FL_PLAYER_TRASH_TOKENS[i]) !== -1) {
+        body = body.split(FL_PLAYER_TRASH_TOKENS[i]).join('');
+      }
+    }
+    return flBase64DecodeUtf8(body);
+  }
+
   function normalizeStreamUrl(url, baseUrl) {
     var u = String(url || '').trim();
     if (!u) return '';
@@ -455,46 +594,60 @@
   }
 
   function parsePlayerFile(raw, baseUrl) {
-    var result = { map: {}, qualities: [] };
-    var value = decodeJsString(raw);
+    var result = { map: {}, qualities: [], decoded: '' };
+    var value = clearPlayerTrash(decodeJsString(raw));
+    result.decoded = value;
     if (!value) return result;
 
     var chunks = value.split(/,(?=\s*\[[^\]]+\])/);
     for (var i = 0; i < chunks.length; i++) {
       var chunk = chunks[i].trim();
       if (!chunk) continue;
-      var quality = '';
-      var body = chunk;
-      var qm = chunk.match(/^\[([^\]]+)\]\s*([\s\S]+)$/);
-      if (qm) {
-        quality = stripTags(qm[1]).trim();
-        body = qm[2].trim();
-      }
 
+      var match = chunk.match(/^\[([^\]]+)\]\s*([\s\S]+)$/);
+      var quality = match ? stripTags(match[1]).trim() : '';
+      var body = match ? match[2].trim() : chunk;
       var variants = body.split(/\s+or\s+/i);
+      var hls = '';
+      var mp4 = '';
+      var fallback = '';
       var urls = [];
-      var hasQualityMarker = !!qm && /\d{3,4}p|4k|uhd|hd/i.test(quality);
+
       for (var j = 0; j < variants.length; j++) {
         var rawVariant = variants[j].trim();
-        var candidate = normalizeStreamUrl(rawVariant, baseUrl);
-        var looksLikeMedia = /\.(?:m3u8|mp4|mpd|webm|m4v|flv)(?:[?#]|$)/i.test(candidate) ||
-          /:hls:/i.test(rawVariant) || hasQualityMarker;
-        if (candidate && looksLikeMedia && urls.indexOf(candidate) < 0) urls.push(candidate);
+        if (!rawVariant) continue;
+
+        // Some PlayerJS builds append :hls: to the manifest URL.
+        var candidateRaw = rawVariant.replace(/:hls:$/i, '');
+        var candidate = normalizeStreamUrl(candidateRaw, baseUrl);
+        if (!candidate) continue;
+
+        var isHls = /\.m3u8(?:[?#]|$)/i.test(candidate) || /:hls:/i.test(rawVariant);
+        var isMp4 = /\.(?:mp4|m4v)(?:[?#]|$)/i.test(candidate);
+        var hasQuality = !!match && /(?:2160|1440|1080|720|576|540|480|360)p|4k|uhd|hd/i.test(quality);
+        var mediaSuffix = /\.(?:m3u8|mp4|m4v|mpd|webm|flv|ts)(?:[?#]|$)/i.test(candidate);
+        if (!isHls && !isMp4 && !mediaSuffix && !hasQuality) continue;
+
+        if (urls.indexOf(candidate) < 0) urls.push(candidate);
+        if (!fallback) fallback = candidate;
+        if (isHls && !hls) hls = candidate;
+        if (isMp4 && !mp4) mp4 = candidate;
       }
-      if (!urls.length) continue;
+
+      if (!fallback) continue;
 
       if (!quality) {
-        var guessed = urls[0].match(/(?:^|[^0-9])(2160|1080|720|480|360)p?(?:[^0-9]|$)/i);
-        quality = guessed ? guessed[1] + 'p' : (/\.(?:m3u8)(?:[?#]|$)/i.test(urls[0]) ? 'HLS' : 'Auto');
+        var guessed = fallback.match(/(?:^|[^0-9])(2160|1440|1080|720|576|540|480|360)p?(?:[^0-9]|$)/i);
+        quality = guessed ? guessed[1] + 'p' : (hls ? 'HLS' : 'Auto');
       }
 
-      var chosen = urls[0];
+      var primary = hls || mp4 || fallback;
       result.map[quality] = {
         quality: quality,
-        url: chosen,
+        url: primary,
         urls: urls,
-        hls: /\.m3u8(?:[?#]|$)/i.test(chosen) ? chosen : '',
-        mp4: /\.mp4(?:[?#]|$)/i.test(chosen) ? chosen : ''
+        hls: hls,
+        mp4: mp4
       };
       if (result.qualities.indexOf(quality) < 0) result.qualities.push(quality);
     }
@@ -508,7 +661,6 @@
     });
     return result;
   }
-
   function extractPlayerData(html, doc, pageUrl) {
     var allValues = [];
 
@@ -738,6 +890,7 @@
     var currentPage = 1;
     var totalPages = 1;
     var hasNext = false;
+    var nextPageUrl = '';
     var loading = false;
     var destroyed = false;
     var lastFocused = null;
@@ -818,6 +971,19 @@
       });
       bar.append(settings);
 
+      if (hasNext && !loading) {
+        var nextTop = $('<div class="fl-btn selector">Следующая страница ' + (currentPage + 1) + '</div>');
+        nextTop.on('hover:focus', function (e) {
+          lastFocused = e.target;
+          setFocus(scroll, nextTop, lastFocused);
+        });
+        nextTop.on('hover:enter', function () {
+          if (searchQuery) loadSearch(searchQuery, currentPage + 1, true);
+          else loadCatalog(currentPage + 1, true);
+        });
+        bar.append(nextTop);
+      }
+
       var status = PLUGIN_NAME + ' ' + PLUGIN_VERSION + ' · ' + (searchQuery ?
         'Поиск: «' + searchQuery + '» · стр. ' + currentPage :
         activeCategory.title + ' · стр. ' + currentPage + (totalPages > 1 ? ' / ' + totalPages : ''));
@@ -873,31 +1039,49 @@
     function applyPageResult(html, page, append, baseUrl) {
       var parsed = parseCatalogHtml(html, baseUrl, page);
       currentPage = page;
-      totalPages = parsed.paging.totalPages || page;
-      hasNext = parsed.items.length > 0 && (parsed.paging.hasNext || (!searchQuery && page < 200));
+      totalPages = Math.max(parsed.paging.totalPages || page, page);
+
       if (!append) {
         grid.empty();
         seen = {};
         lastFocused = null;
       }
-      if (!parsed.items.length && !append) {
-        empty.text('FilmLord: сайт вернул страницу, но карточки не распознаны.').show();
+
+      if (!parsed.items.length) {
+        hasNext = false;
+        nextPageUrl = '';
+        if (!append) {
+          empty.text('FilmLord: сервер вернул страницу без карточек. URL: ' + baseUrl).show();
+        } else {
+          grid.append($('<div class="fl-empty"></div>').text('На странице ' + page + ' новых карточек не найдено.'));
+        }
       } else {
         empty.hide();
         appendCards(parsed.items);
+
+        if (parsed.paging.nextUrl) {
+          nextPageUrl = parsed.paging.nextUrl;
+        } else if (page < 200) {
+          nextPageUrl = searchQuery ? buildSearchUrl(searchQuery, page + 1) :
+            buildCatalogUrl(activeCategory, page + 1);
+        } else {
+          nextPageUrl = '';
+        }
+        hasNext = !!nextPageUrl;
       }
+
       setCategories();
       setBar();
       renderMore();
       setFocusCollection();
     }
-
     function loadCatalog(page, append) {
       if (loading || destroyed) return;
       loading = true;
       setLoader(object, true);
       empty.hide();
-      var url = buildCatalogUrl(activeCategory, page);
+      if (!append) nextPageUrl = '';
+      var url = append && nextPageUrl ? nextPageUrl : buildCatalogUrl(activeCategory, page);
       requestText(network, url, function (html) {
         if (destroyed) return;
         loading = false;
@@ -907,11 +1091,16 @@
         if (destroyed) return;
         loading = false;
         setLoader(object, false);
+        hasNext = false;
+        nextPageUrl = '';
         if (!append) {
           grid.empty();
           empty.text('Не удалось загрузить каталог FilmLord: ' + message).show();
-          setBar();
+        } else {
+          grid.append($('<div class="fl-empty"></div>').text('Не удалось загрузить следующую страницу: ' + message));
         }
+        setBar();
+        renderMore();
         Lampa.Noty.show(PLUGIN_NAME + ': ' + message);
         setFocusCollection();
       });
@@ -922,7 +1111,8 @@
       loading = true;
       setLoader(object, true);
       empty.hide();
-      var url = buildSearchUrl(query, page);
+      if (!append) nextPageUrl = '';
+      var url = append && nextPageUrl ? nextPageUrl : buildSearchUrl(query, page);
       requestText(network, url, function (html) {
         if (destroyed) return;
         loading = false;
@@ -1019,9 +1209,9 @@
         title: forcedTitle || detail.title,
         url: url,
         quality: playerOptions(streams),
-        headers: { Referer: BASE + '/' }
+        headers: { Referer: detail.url || BASE + '/' }
       };
-      if (url.indexOf('.m3u8') !== -1) {
+      if (url.indexOf('.m3u8') !== -1 || url.indexOf(':hls:') !== -1) {
         playObject.hls_manifest_timeout = 25000;
         if (mode === 'native') playObject.hls_type = 'native';
         if (mode === 'hlsjs') playObject.hls_type = 'hlsjs';
@@ -1388,7 +1578,10 @@
     module.exports = {
       PLUGIN_VERSION: PLUGIN_VERSION,
       parsePlayerFile: parsePlayerFile,
+      clearPlayerTrash: clearPlayerTrash,
+      base64EncodeAscii: flBase64EncodeAscii,
       parseCatalogHtml: parseCatalogHtml,
+      extractPagination: extractPagination,
       extractPlayerData: extractPlayerData,
       buildCatalogUrl: buildCatalogUrl
     };
