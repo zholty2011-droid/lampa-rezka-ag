@@ -6,14 +6,11 @@
 
   var PLUGIN_ID = 'filmlord';
   var PLUGIN_NAME = 'FilmLord';
-  var PLUGIN_VERSION = '1.0.4';
+  var PLUGIN_VERSION = '1.1.0';
 
   var BASE = 'https://filmlord.tv';
-  var DEFAULT_PROXY = 'https://lampa-rezka-ag.vercel.app/api/proxy?url=';
-  var STORAGE_PROXY = 'filmlord_proxy';
   var STORAGE_QUALITY = 'filmlord_quality';
   var STORAGE_MODE = 'filmlord_player_mode';
-  var PROXY_OFF = '__off__';
 
   var QUALITY_ORDER = ['2160p', '1080p', '720p', '480p', '360p'];
 
@@ -70,21 +67,6 @@
     return origin + (url.charAt(0) === '/' ? '' : '/') + url;
   }
 
-  function normalizeProxy(value) {
-    var p = String(value || '').trim();
-    if (!p) return DEFAULT_PROXY;
-    if (p === PROXY_OFF) return '';
-    return p;
-  }
-
-  function getProxy() {
-    return normalizeProxy(Lampa.Storage.get(STORAGE_PROXY, ''));
-  }
-
-  function setProxy(value) {
-    Lampa.Storage.set(STORAGE_PROXY, value || PROXY_OFF);
-  }
-
   function getQuality() {
     var q = String(Lampa.Storage.get(STORAGE_QUALITY, '1080p') || '1080p');
     return q;
@@ -99,15 +81,6 @@
     return mode === 'native' || mode === 'hlsjs' || mode === 'mp4' ? mode : 'auto';
   }
 
-  function applyProxy(url, prefix) {
-    var p = String(prefix || '').trim();
-    if (!p) return url;
-    if (p.charAt(p.length - 1) === '?' || p.charAt(p.length - 1) === '=') {
-      return p + encodeURIComponent(url);
-    }
-    return p.replace(/\/+$/, '') + '/' + url;
-  }
-
   function isAndroid() {
     return Lampa.Platform && typeof Lampa.Platform.is === 'function' && Lampa.Platform.is('android');
   }
@@ -118,12 +91,8 @@
   }
 
   function requestText(network, url, success, failure, body, headers) {
-    var proxy = getProxy();
-    var finalUrl = applyProxy(url, proxy);
-    if (proxy && proxy.indexOf('/api/proxy?url=') !== -1) {
-      finalUrl += '&ref=' + encodeURIComponent(BASE + '/');
-    }
-    sendRequest(network, finalUrl, function (data) {
+    // Standalone mode: contact FilmLord directly. No relay server is involved.
+    sendRequest(network, url, function (data) {
       var text = typeof data === 'string' ? data : '';
       if (!text) {
         failure('Пустой ответ сайта');
@@ -679,71 +648,22 @@
   }
 
   function proxyMediaUrl(url, pageUrl) {
-    if (!url) return '';
-    var proxy = getProxy();
-    if (!proxy) return url;
-    var u = String(url);
-    var ref = encodeURIComponent(BASE + '/');
-    if (u.indexOf('.m3u8') !== -1) {
-      if (proxy.indexOf('/api/proxy?url=') !== -1) {
-        return proxy.replace('/api/proxy?url=', '/api/hls/playlist.m3u8?url=') +
-          encodeURIComponent(u) + '&ref=' + ref;
-      }
-      return applyProxy(u, proxy);
-    }
-    if (u.indexOf('.mp4') !== -1) {
-      if (proxy.indexOf('/api/proxy?url=') !== -1) {
-        return proxy.replace('/api/proxy?url=', '/api/hls/video.mp4?url=') +
-          encodeURIComponent(u) + '&ref=' + ref;
-      }
-      return applyProxy(u, proxy);
-    }
-    var proxied = applyProxy(u, proxy);
-    if (proxy.indexOf('/api/proxy?url=') !== -1) {
-      proxied += '&ref=' + ref;
-    }
-    return proxied;
+    // Direct native playback; media URL is not rewritten through a server.
+    return normalizeStreamUrl(url, pageUrl);
   }
 
   function openSettings(onChange) {
-    var items = [
-      { title: 'Качество по умолчанию: ' + getQuality(), key: 'quality' },
-      { title: 'CORS-прокси: ' + (getProxy() ? 'Включён' : 'Выключен'), key: 'proxy' }
-    ];
+    var qualities = QUALITY_ORDER.map(function (q) {
+      return { title: q, selected: q === getQuality(), value: q };
+    });
+
     Lampa.Select.show({
-      title: 'Настройки ' + PLUGIN_NAME,
-      items: items,
-      onSelect: function (item) {
-        if (item.key === 'quality') {
-          var qualities = QUALITY_ORDER.map(function (q) {
-            return { title: q, selected: q === getQuality(), value: q };
-          });
-          Lampa.Select.show({
-            title: 'Качество FilmLord',
-            items: qualities,
-            onSelect: function (selected) {
-              setQuality(selected.value);
-              if (onChange) onChange();
-              Lampa.Controller.toggle('content');
-            },
-            onBack: function () { Lampa.Controller.toggle('content'); }
-          });
-        } else if (item.key === 'proxy') {
-          var options = [
-            { title: 'Включён (Vercel proxy)', value: 'default' },
-            { title: 'Выключен (прямое подключение)', value: 'off' }
-          ];
-          Lampa.Select.show({
-            title: 'CORS-прокси FilmLord',
-            items: options,
-            onSelect: function (option) {
-              setProxy(option.value === 'off' ? PROXY_OFF : '');
-              if (onChange) onChange();
-              Lampa.Controller.toggle('content');
-            },
-            onBack: function () { Lampa.Controller.toggle('content'); }
-          });
-        }
+      title: 'Качество FilmLord',
+      items: qualities,
+      onSelect: function (selected) {
+        setQuality(selected.value);
+        if (onChange) onChange();
+        Lampa.Controller.toggle('content');
       },
       onBack: function () { Lampa.Controller.toggle('content'); }
     });
@@ -1098,7 +1018,8 @@
       var playObject = {
         title: forcedTitle || detail.title,
         url: url,
-        quality: playerOptions(streams)
+        quality: playerOptions(streams),
+        headers: { Referer: BASE + '/' }
       };
       if (url.indexOf('.m3u8') !== -1) {
         playObject.hls_manifest_timeout = 25000;
