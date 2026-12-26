@@ -6,7 +6,7 @@
 
   var PLUGIN_ID = 'filmlord';
   var PLUGIN_NAME = 'FilmLord';
-  var PLUGIN_VERSION = '1.0.0';
+  var PLUGIN_VERSION = '1.0.1';
 
   var BASE = 'https://filmlord.tv';
   var DEFAULT_PROXY = 'https://lampa-rezka-ag.vercel.app/api/proxy?url=';
@@ -297,12 +297,43 @@
   function extractFileProperties(source) {
     var values = [];
     var text = String(source || '');
-    var re = /(?:["']?file["']?|["']?sources["']?|["']?src["']?)\s*[:=]\s*(["'])([\s\S]*?)\1/ig;
+    var re = /(?:["']?(?:file|files|sources|source|src|video_url|stream_url|playlist|hls)["']?)\s*[:=]\s*(["'])([\s\S]*?)\1/ig;
     var m;
+
     while ((m = re.exec(text)) !== null) {
       var val = decodeJsString(m[2]);
       if (val && values.indexOf(val) < 0) values.push(val);
     }
+
+    var htmlRe = /\b(?:data-file|data-src|data-video|data-url|data-player|data-setup|data-config)\s*=\s*(["'])([\s\S]*?)\1/ig;
+    while ((m = htmlRe.exec(text)) !== null) {
+      var attr = decodeJsString(m[2]);
+      if (!attr) continue;
+
+      try {
+        var obj = JSON.parse(attr);
+        if (obj && typeof obj === 'object') {
+          ['file', 'src', 'url', 'sources', 'playlist', 'hls'].forEach(function (key) {
+            var value = obj[key];
+            if (typeof value === 'string' && values.indexOf(value) < 0) values.push(value);
+            if (Array.isArray(value)) {
+              value.forEach(function (entry) {
+                if (typeof entry === 'string' && values.indexOf(entry) < 0) values.push(entry);
+                else if (entry && typeof entry === 'object') {
+                  var nested = entry.file || entry.src || entry.url;
+                  if (typeof nested === 'string' && values.indexOf(nested) < 0) values.push(nested);
+                }
+              });
+            }
+          });
+        }
+      } catch (e) {
+        if (/(?:m3u8|mp4|\.m3u|\.mp4|\[\s*\d{3,4}p\s*\])/i.test(attr) && values.indexOf(attr) < 0) {
+          values.push(attr);
+        }
+      }
+    }
+
     return values;
   }
 
@@ -369,21 +400,22 @@
 
   function extractPlayerData(html, doc, pageUrl) {
     var allValues = [];
-    var scripts = doc ? doc.querySelectorAll('script:not([src])') : [];
-    for (var i = 0; i < scripts.length; i++) {
-      var scriptText = scripts[i].textContent || '';
-      if (/player|video|file|source/i.test(scriptText)) {
-        var props = extractFileProperties(scriptText);
-        for (var p = 0; p < props.length; p++) {
-          if (allValues.indexOf(props[p]) < 0) allValues.push(props[p]);
-        }
+
+    function addValues(values) {
+      for (var i = 0; i < values.length; i++) {
+        if (allValues.indexOf(values[i]) < 0) allValues.push(values[i]);
       }
     }
 
-    var globalProps = extractFileProperties(html);
-    for (var g = 0; g < globalProps.length; g++) {
-      if (allValues.indexOf(globalProps[g]) < 0) allValues.push(globalProps[g]);
+    var scripts = doc ? doc.querySelectorAll('script:not([src])') : [];
+    for (var i = 0; i < scripts.length; i++) {
+      var scriptText = scripts[i].textContent || '';
+      if (/player|video|file|source|hls|m3u8/i.test(scriptText)) {
+        addValues(extractFileProperties(scriptText));
+      }
     }
+
+    addValues(extractFileProperties(html));
 
     var combined = { map: {}, qualities: [] };
     for (var k = 0; k < allValues.length; k++) {
@@ -398,15 +430,55 @@
     }
 
     if (doc) {
-      var media = doc.querySelectorAll('video[src],video source[src],source[src]');
+      var media = doc.querySelectorAll(
+        'video[src],video source[src],source[src],source[data-src],' +
+        '[data-file],[data-src],[data-video],[data-url],[data-player],[data-setup],[data-config]'
+      );
+
       for (var m = 0; m < media.length; m++) {
-        var src = normalizeStreamUrl(media[m].getAttribute('src'), pageUrl);
-        if (src && combined.qualities.indexOf('Auto') < 0) {
-          combined.map.Auto = { quality: 'Auto', url: src, urls: [src], hls: /\.m3u8/i.test(src) ? src : '', mp4: /\.mp4/i.test(src) ? src : '' };
-          combined.qualities.push('Auto');
+        var element = media[m];
+        var candidates = [
+          element.getAttribute('src'),
+          element.getAttribute('data-src'),
+          element.getAttribute('data-file'),
+          element.getAttribute('data-video'),
+          element.getAttribute('data-url')
+        ];
+
+        for (var c = 0; c < candidates.length; c++) {
+          var rawCandidate = candidates[c];
+          if (!rawCandidate) continue;
+          var decodedCandidate = decodeJsString(rawCandidate);
+
+          if (decodedCandidate.charAt(0) === '{' || decodedCandidate.charAt(0) === '[') {
+            addValues(extractFileProperties('data-setup="' + decodedCandidate.replace(/"/g, '&quot;') + '"'));
+            continue;
+          }
+
+          var src = normalizeStreamUrl(decodedCandidate, pageUrl);
+          if (!src || !/\.(?:m3u8|mp4|mpd|webm)(?:[?#]|$)/i.test(src)) continue;
+
+          var guessed = src.match(/(?:^|[^0-9])(2160|1080|720|480|360)p?(?:[^0-9]|$)/i);
+          var label = guessed ? guessed[1] + 'p' : 'Auto';
+          if (!combined.map[label]) {
+            combined.map[label] = {
+              quality: label,
+              url: src,
+              urls: [src],
+              hls: /\.m3u8(?:[?#]|$)/i.test(src) ? src : '',
+              mp4: /\.mp4(?:[?#]|$)/i.test(src) ? src : ''
+            };
+            combined.qualities.push(label);
+          }
         }
       }
     }
+
+    combined.qualities.sort(function (a, b) {
+      var ia = QUALITY_ORDER.indexOf(a);
+      var ib = QUALITY_ORDER.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+    });
 
     return combined;
   }
@@ -414,10 +486,15 @@
   function extractIframes(doc, pageUrl) {
     var out = [];
     if (!doc) return out;
-    var nodes = doc.querySelectorAll('iframe[src],iframe[data-src],iframe[data-embed],iframe[data-url]');
+    var nodes = doc.querySelectorAll(
+      'iframe[src],iframe[data-src],iframe[data-embed],iframe[data-url],' +
+      'embed[src],object[data], [data-iframe], [data-player-url]'
+    );
     for (var i = 0; i < nodes.length; i++) {
       var value = nodes[i].getAttribute('src') || nodes[i].getAttribute('data-src') ||
-        nodes[i].getAttribute('data-embed') || nodes[i].getAttribute('data-url');
+        nodes[i].getAttribute('data-embed') || nodes[i].getAttribute('data-url') ||
+        nodes[i].getAttribute('data') || nodes[i].getAttribute('data-iframe') ||
+        nodes[i].getAttribute('data-player-url');
       var url = absoluteUrl(value, pageUrl);
       if (url && out.indexOf(url) < 0) out.push(url);
     }
@@ -428,13 +505,20 @@
     var out = [];
     if (!doc) return out;
     var nodes = doc.querySelectorAll('script[src]');
+    var fallback = [];
+
     for (var i = 0; i < nodes.length; i++) {
       var raw = nodes[i].getAttribute('src') || '';
-      if (!/(player|video|film|main|app)/i.test(raw)) continue;
       var url = absoluteUrl(raw, pageUrl);
-      if (url && out.indexOf(url) < 0) out.push(url);
+      if (!url || out.indexOf(url) >= 0 || fallback.indexOf(url) >= 0) continue;
+      if (/(?:doubleclick|googlesyndication|analytics|metrika|counter|ads?\.|banner)/i.test(url)) continue;
+
+      if (/(player|video|film|main|app|engine)/i.test(raw)) out.push(url);
+      else if (/^https:\/\/(?:www\.)?filmlord\.tv\//i.test(url)) fallback.push(url);
     }
-    return out.slice(0, 6);
+
+    for (var j = 0; j < fallback.length && out.length < 10; j++) out.push(fallback[j]);
+    return out.slice(0, 10);
   }
 
   function getBestStream(streams, preferred) {
@@ -472,7 +556,11 @@
       }
       return applyProxy(u, proxy);
     }
-    return applyProxy(u, proxy);
+    var proxied = applyProxy(u, proxy);
+    if (proxy.indexOf('/api/proxy?url=') !== -1) {
+      proxied += '&ref=' + ref;
+    }
+    return proxied;
   }
 
   function openSettings(onChange) {
@@ -668,9 +756,9 @@
       });
       bar.append(settings);
 
-      var status = searchQuery ?
+      var status = PLUGIN_NAME + ' ' + PLUGIN_VERSION + ' · ' + (searchQuery ?
         'Поиск: «' + searchQuery + '» · стр. ' + currentPage :
-        activeCategory.title + ' · стр. ' + currentPage + (totalPages > 1 ? ' / ' + totalPages : '');
+        activeCategory.title + ' · стр. ' + currentPage + (totalPages > 1 ? ' / ' + totalPages : ''));
       bar.append($('<div class="fl-status">' + escapeHtml(status) + '</div>'));
     }
 
@@ -724,7 +812,7 @@
       var parsed = parseCatalogHtml(html, baseUrl, page);
       currentPage = page;
       totalPages = parsed.paging.totalPages || page;
-      hasNext = parsed.paging.hasNext;
+      hasNext = parsed.paging.hasNext || (!searchQuery && page < 200);
       if (!append) {
         grid.empty();
         seen = {};
