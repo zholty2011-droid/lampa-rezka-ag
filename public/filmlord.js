@@ -6,7 +6,7 @@
 
   var PLUGIN_ID = 'filmlord';
   var PLUGIN_NAME = 'FilmLord';
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.2.1';
 
   var BASE = 'https://filmlord.tv';
   var STORAGE_QUALITY = 'filmlord_quality';
@@ -1211,7 +1211,7 @@
         quality: playerOptions(streams),
         headers: { Referer: detail.url || BASE + '/' }
       };
-      if (url.indexOf('.m3u8') !== -1 || url.indexOf(':hls:') !== -1) {
+      if (entry.hls || url.indexOf('.m3u8') !== -1 || url.indexOf(':hls:') !== -1) {
         playObject.hls_manifest_timeout = 25000;
         if (mode === 'native') playObject.hls_type = 'native';
         if (mode === 'hlsjs') playObject.hls_type = 'hlsjs';
