@@ -6,7 +6,7 @@
 
   var PLUGIN_ID = 'filmlord';
   var PLUGIN_NAME = 'FilmLord';
-  var PLUGIN_VERSION = '1.0.2';
+  var PLUGIN_VERSION = '1.0.3';
 
   var BASE = 'https://filmlord.tv';
   var DEFAULT_PROXY = 'https://lampa-rezka-ag.vercel.app/api/proxy?url=';
@@ -241,12 +241,134 @@
   }
 
   function findTextByLabel(doc, label) {
-    var nodes = doc.querySelectorAll('li,p,div,span,td');
+    // Use leaf-like metadata elements; broad DIVs often include the whole page.
+    var nodes = doc.querySelectorAll('li,p,span,td,strong,b');
     for (var i = 0; i < nodes.length; i++) {
       var t = clean(nodes[i].textContent);
-      if (t.toLowerCase().indexOf(label.toLowerCase()) === 0 && t.length < 500) return t;
+      if (t.toLowerCase().indexOf(label.toLowerCase()) === 0 && t.length < 280) return t;
     }
     return '';
+  }
+
+  function safeDescriptionText(node) {
+    if (!node) return '';
+    var text = clean(node.textContent);
+    if (text.length < 30 || text.length > 2600) return '';
+    if (/(комментарии|топ комментаторов|минимальная длина комментария|подобрать с фильтром|войти|главная меню случайное поиск аккаунт)/i.test(text)) return '';
+    return text;
+  }
+
+  function extractDescription(doc) {
+    // FilmLord uses a heading "Про что фильм/сериал ..." followed by the synopsis.
+    var headings = doc.querySelectorAll('h2,h3,h4');
+    for (var i = 0; i < headings.length; i++) {
+      var headingText = clean(headings[i].textContent);
+      if (!/про что (?:фильм|сериал|мультфильм|аниме)/i.test(headingText)) continue;
+
+      var parent = headings[i].parentElement;
+      var candidate = headings[i].nextElementSibling;
+      var steps = 0;
+
+      while (candidate && steps < 4) {
+        if (/^H[1-6]$/i.test(candidate.tagName)) break;
+        var found = safeDescriptionText(candidate);
+        if (found) return found;
+        candidate = candidate.nextElementSibling;
+        steps++;
+      }
+
+      // Some templates wrap the heading and paragraph in a small content block.
+      if (parent && parent.children && parent.children.length <= 8) {
+        var seenHeading = false;
+        for (var p = 0; p < parent.children.length; p++) {
+          var child = parent.children[p];
+          if (child === headings[i]) {
+            seenHeading = true;
+            continue;
+          }
+          if (seenHeading) {
+            var parentText = safeDescriptionText(child);
+            if (parentText) return parentText;
+          }
+        }
+      }
+    }
+
+    // Only specific synopsis containers are permitted as fallback.
+    var selectors = [
+      '.b-post__description_text',
+      '.film-description__text',
+      '.full-text__text',
+      '.fullstory__text',
+      '.shortstory__text',
+      '.description__text',
+      '.full-text',
+      '.fullstory'
+    ];
+
+    for (var s = 0; s < selectors.length; s++) {
+      var nodes = doc.querySelectorAll(selectors[s]);
+      for (var n = 0; n < nodes.length; n++) {
+        var text = safeDescriptionText(nodes[n]);
+        if (text) return text;
+      }
+    }
+
+    var meta = doc.querySelector('meta[name="description"],meta[property="og:description"]');
+    var metaText = meta ? safeDescriptionText({ textContent: meta.getAttribute('content') }) : '';
+    return metaText;
+  }
+
+  function extractPlayerTargets(doc, pageUrl) {
+    var targets = [];
+    var nodes = doc.querySelectorAll(
+      'a,button,input,[onclick],[data-player],[data-player-id],[data-id],' +
+      '[data-iframe],[data-embed],[data-src],[data-url],[data-href]'
+    );
+
+    function addTarget(url, label, id, click) {
+      var resolved = absoluteUrl(url, pageUrl);
+      if (!resolved || resolved.indexOf('filmlord.tv') === -1) return;
+      for (var i = 0; i < targets.length; i++) {
+        if (targets[i].url === resolved) return;
+      }
+      targets.push({
+        url: resolved,
+        label: label || 'Плеер',
+        id: id || '',
+        click: click || ''
+      });
+    }
+
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var label = clean(node.textContent || node.getAttribute('value') || node.getAttribute('aria-label') || node.getAttribute('title'));
+      var click = node.getAttribute('onclick') || '';
+      var dataPlayer = node.getAttribute('data-player') || '';
+      var dataId = node.getAttribute('data-player-id') || node.getAttribute('data-id') || node.id || '';
+      var relevant = /смотреть онлайн|запасной плеер|плеер|трейлер/i.test(label) ||
+        /player|video|iframe|embed|xfplayer|alloha|turbo/i.test(click + ' ' + dataPlayer + ' ' + dataId);
+
+      if (!relevant) continue;
+
+      var candidates = [
+        node.getAttribute('href'),
+        node.getAttribute('data-src'),
+        node.getAttribute('data-url'),
+        node.getAttribute('data-href'),
+        node.getAttribute('data-iframe'),
+        node.getAttribute('data-embed')
+      ];
+
+      for (var c = 0; c < candidates.length; c++) addTarget(candidates[c], label, dataId, click);
+
+      // Inline handlers sometimes contain a URL or AJAX endpoint directly.
+      var urlRe = /(?:https?:)?\/\/[^\s"'<>]+|(?:\/)[a-z0-9_./?=&%-]*(?:player|video|embed|iframe)[a-z0-9_./?=&%-]*/ig;
+      var match;
+      while ((match = urlRe.exec(click)) !== null) addTarget(match[0], label, dataId, click);
+    }
+
+    return targets;
   }
 
   function getMetaContent(doc, selector) {
@@ -927,6 +1049,7 @@
     var detail = null;
     var streams = { map: {}, qualities: [] };
     var frames = [];
+    var playerTargets = [];
     var destroyed = false;
     var lastFocused = null;
 
@@ -1037,8 +1160,7 @@
         poster = absoluteUrl(poster, pageUrl);
       }
 
-      var descriptionNode = doc.querySelector('.full-text,.fullstory,.film-description,.description,.shortstory,article');
-      var description = clean(descriptionNode && descriptionNode.textContent);
+      var description = extractDescription(doc);
       var labels = [
         findTextByLabel(doc, 'Год:'),
         findTextByLabel(doc, 'Жанр:'),
@@ -1059,6 +1181,7 @@
 
       streams = extractPlayerData(html, doc, pageUrl);
       frames = extractIframes(doc, pageUrl);
+      playerTargets = extractPlayerTargets(doc, pageUrl);
       renderHeader();
       renderBar();
 
@@ -1107,9 +1230,10 @@
     function scanEmbeddedFrames(html, doc, pageUrl) {
       var queue = extractIframes(doc, pageUrl);
       var scripts = extractScriptUrls(doc, pageUrl);
+      var buttonTargets = playerTargets.map(function (target) { return target.url; });
       var jobs = [];
       var seen = {};
-      queue.concat(scripts).forEach(function (url) {
+      queue.concat(scripts, buttonTargets).forEach(function (url) {
         if (!seen[url]) {
           seen[url] = true;
           jobs.push(url);
@@ -1119,9 +1243,19 @@
       var index = 0;
       function next() {
         if (destroyed || index >= jobs.length || index >= 10) {
+          var controls = playerTargets.slice(0, 4).map(function (target) {
+            var description = target.label;
+            if (target.id) description += ' [id=' + target.id + ']';
+            if (target.click) description += ' [onclick=' + target.click.slice(0, 100) + ']';
+            return description;
+          }).join(' | ');
+
           empty.text(
-            'FilmLord ' + PLUGIN_VERSION + ': встроенные элементы проверены (' + jobs.length +
-            '). Прямой поток не получен. Похоже, видеосервер выдаёт URL отдельным запросом после нажатия «Смотреть онлайн».'
+            'FilmLord ' + PLUGIN_VERSION + ': проверено ресурсов: ' + jobs.length +
+            ', кнопок плеера: ' + playerTargets.length +
+            '. Прямой MP4/M3U8 пока не обнаружен.' +
+            (controls ? ' Кнопки: ' + controls : ' Кнопки плеера в HTML не распознаны.') +
+            ' Динамический запуск требует отдельного AJAX-обработчика.'
           ).show();
           return;
         }
@@ -1150,8 +1284,15 @@
       }
       if (jobs.length) next();
       else {
+        var controlInfo = playerTargets.slice(0, 4).map(function (target) {
+          return target.label + (target.id ? ' [id=' + target.id + ']' : '') +
+            (target.click ? ' [onclick=' + target.click.slice(0, 100) + ']' : '');
+        }).join(' | ');
+
         empty.text(
-          'FilmLord ' + PLUGIN_VERSION + ': iframe в HTML не найден. Плеер, вероятно, создаётся динамически через отдельный JavaScript/AJAX-запрос.'
+          'FilmLord ' + PLUGIN_VERSION + ': iframe в HTML не найден. ' +
+          (controlInfo ? 'Найдены кнопки: ' + controlInfo + '. ' : 'Кнопки плеера не распознаны. ') +
+          'Плеер может создаваться отдельным AJAX-запросом.'
         ).show();
       }
     }
