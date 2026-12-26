@@ -6,7 +6,7 @@
 
   var PLUGIN_ID = 'filmlord';
   var PLUGIN_NAME = 'FilmLord';
-  var PLUGIN_VERSION = '1.0.1';
+  var PLUGIN_VERSION = '1.0.2';
 
   var BASE = 'https://filmlord.tv';
   var DEFAULT_PROXY = 'https://lampa-rezka-ag.vercel.app/api/proxy?url=';
@@ -307,7 +307,7 @@
 
     var htmlRe = /\b(?:data-file|data-src|data-video|data-url|data-player|data-setup|data-config)\s*=\s*(["'])([\s\S]*?)\1/ig;
     while ((m = htmlRe.exec(text)) !== null) {
-      var attr = decodeJsString(m[2]);
+      var attr = decodeJsString(decodeHtml(m[2]));
       if (!attr) continue;
 
       try {
@@ -366,9 +366,13 @@
 
       var variants = body.split(/\s+or\s+/i);
       var urls = [];
+      var hasQualityMarker = !!qm && /\d{3,4}p|4k|uhd|hd/i.test(quality);
       for (var j = 0; j < variants.length; j++) {
-        var candidate = normalizeStreamUrl(variants[j].trim(), baseUrl);
-        if (candidate && urls.indexOf(candidate) < 0) urls.push(candidate);
+        var rawVariant = variants[j].trim();
+        var candidate = normalizeStreamUrl(rawVariant, baseUrl);
+        var looksLikeMedia = /\.(?:m3u8|mp4|mpd|webm|m4v|flv)(?:[?#]|$)/i.test(candidate) ||
+          /:hls:/i.test(rawVariant) || hasQualityMarker;
+        if (candidate && looksLikeMedia && urls.indexOf(candidate) < 0) urls.push(candidate);
       }
       if (!urls.length) continue;
 
@@ -812,7 +816,7 @@
       var parsed = parseCatalogHtml(html, baseUrl, page);
       currentPage = page;
       totalPages = parsed.paging.totalPages || page;
-      hasNext = parsed.paging.hasNext || (!searchQuery && page < 200);
+      hasNext = parsed.items.length > 0 && (parsed.paging.hasNext || (!searchQuery && page < 200));
       if (!append) {
         grid.empty();
         seen = {};
