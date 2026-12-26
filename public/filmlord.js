@@ -1,0 +1,1233 @@
+(function () {
+  'use strict';
+
+  if (typeof window !== 'undefined' && window.plugin_filmlord_ready) return;
+  if (typeof window !== 'undefined') window.plugin_filmlord_ready = true;
+
+  var PLUGIN_ID = 'filmlord';
+  var PLUGIN_NAME = 'FilmLord';
+  var PLUGIN_VERSION = '1.0.0';
+
+  var BASE = 'https://filmlord.tv';
+  var DEFAULT_PROXY = 'https://lampa-rezka-ag.vercel.app/api/proxy?url=';
+  var STORAGE_PROXY = 'filmlord_proxy';
+  var STORAGE_QUALITY = 'filmlord_quality';
+  var STORAGE_MODE = 'filmlord_player_mode';
+  var PROXY_OFF = '__off__';
+
+  var QUALITY_ORDER = ['2160p', '1080p', '720p', '480p', '360p'];
+
+  var CATEGORIES = [
+    { id: 'latest', title: 'Главная', path: '/' },
+    { id: 'movie', title: 'Фильмы', path: '/movie/' },
+    { id: 'tv', title: 'Сериалы', path: '/tv-series/' },
+    { id: 'cartoon', title: 'Мультфильмы', path: '/cartoon/' },
+    { id: 'anime', title: 'Аниме', path: '/anime/' }
+  ];
+
+  var ICON =
+    '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
+    '<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.8"/>' +
+    '<path d="M10 8.5L16 12L10 15.5V8.5Z" fill="currentColor"/>' +
+    '</svg>';
+
+  function clean(value) {
+    return String(value || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function decodeHtml(value) {
+    return String(value || '')
+      .replace(/&amp;/gi, '&').replace(/&quot;/gi, '"')
+      .replace(/&#39;|&#039;|&apos;/gi, "'")
+      .replace(/&nbsp;/gi, ' ').replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>').replace(/&laquo;/gi, '«')
+      .replace(/&raquo;/gi, '»').replace(/&mdash;/gi, '—')
+      .replace(/&ndash;/gi, '–').replace(/&#(\d+);/g, function (_, n) {
+        return String.fromCharCode(parseInt(n, 10) || 32);
+      });
+  }
+
+  function stripTags(value) {
+    return decodeHtml(String(value || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+  }
+
+  function absoluteUrl(value, baseUrl) {
+    if (!value) return '';
+    var url = String(value).trim();
+    if (/^(?:data:|blob:|javascript:|#)/i.test(url)) return '';
+    if (/^https?:\/\//i.test(url)) return url;
+    if (url.indexOf('//') === 0) return 'https:' + url;
+    var origin = BASE;
+    var match = String(baseUrl || '').match(/^(https?:\/\/[^\/]+)/i);
+    if (match) origin = match[1];
+    return origin + (url.charAt(0) === '/' ? '' : '/') + url;
+  }
+
+  function normalizeProxy(value) {
+    var p = String(value || '').trim();
+    if (!p) return DEFAULT_PROXY;
+    if (p === PROXY_OFF) return '';
+    return p;
+  }
+
+  function getProxy() {
+    return normalizeProxy(Lampa.Storage.get(STORAGE_PROXY, ''));
+  }
+
+  function setProxy(value) {
+    Lampa.Storage.set(STORAGE_PROXY, value || PROXY_OFF);
+  }
+
+  function getQuality() {
+    var q = String(Lampa.Storage.get(STORAGE_QUALITY, '1080p') || '1080p');
+    return q;
+  }
+
+  function setQuality(q) {
+    Lampa.Storage.set(STORAGE_QUALITY, q);
+  }
+
+  function getPlayerMode() {
+    var mode = String(Lampa.Storage.get(STORAGE_MODE, 'auto') || 'auto');
+    return mode === 'native' || mode === 'hlsjs' || mode === 'mp4' ? mode : 'auto';
+  }
+
+  function applyProxy(url, prefix) {
+    var p = String(prefix || '').trim();
+    if (!p) return url;
+    if (p.charAt(p.length - 1) === '?' || p.charAt(p.length - 1) === '=') {
+      return p + encodeURIComponent(url);
+    }
+    return p.replace(/\/+$/, '') + '/' + url;
+  }
+
+  function isAndroid() {
+    return Lampa.Platform && typeof Lampa.Platform.is === 'function' && Lampa.Platform.is('android');
+  }
+
+  function sendRequest(network, url, success, failure, body, params) {
+    var method = isAndroid() && typeof network.native === 'function' ? 'native' : 'silent';
+    network[method](url, success, failure, body, params || { dataType: 'text' });
+  }
+
+  function requestText(network, url, success, failure, body, headers) {
+    var proxy = getProxy();
+    var finalUrl = applyProxy(url, proxy);
+    sendRequest(network, finalUrl, function (data) {
+      var text = typeof data === 'string' ? data : '';
+      if (!text) {
+        failure('Пустой ответ сайта');
+        return;
+      }
+      success(text);
+    }, function (error, exception) {
+      var message = network.errorDecode ? network.errorDecode(error, exception) : 'Ошибка сети';
+      failure(message, error);
+    }, body || false, {
+      dataType: 'text',
+      headers: headers || undefined
+    });
+  }
+
+  function buildCatalogUrl(category, page) {
+    var path = category && category.path ? category.path : '/';
+    if (path.charAt(0) !== '/') path = '/' + path;
+    if (path.charAt(path.length - 1) !== '/') path += '/';
+    var p = parseInt(page, 10) || 1;
+    return BASE + (p > 1 ? path + 'page/' + p + '/' : path);
+  }
+
+  function buildSearchUrl(query, page) {
+    var url = BASE + '/?do=search&subaction=search&story=' + encodeURIComponent(query || '');
+    var p = parseInt(page, 10) || 1;
+    if (p > 1) url += '&search_start=' + ((p - 1) * 20);
+    return url;
+  }
+
+  function imageFrom(img, baseUrl) {
+    if (!img) return '';
+    var value = img.getAttribute('data-src') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('data-lazy-src') ||
+      img.getAttribute('data-original-src') ||
+      img.getAttribute('src');
+    if (!value && img.getAttribute('srcset')) {
+      value = img.getAttribute('srcset').split(',')[0].trim().split(/\s+/)[0];
+    }
+    return absoluteUrl(value, baseUrl);
+  }
+
+  function extractPagination(doc, baseUrl, currentPage) {
+    var links = doc.querySelectorAll('a[href]');
+    var next = '';
+    var maxPage = currentPage || 1;
+    for (var i = 0; i < links.length; i++) {
+      var a = links[i];
+      var href = absoluteUrl(a.getAttribute('href'), baseUrl);
+      if (!href || href.indexOf(BASE) !== 0) continue;
+      var text = clean(a.textContent).toLowerCase().replace(/ё/g, 'е');
+      var match = href.match(/\/page\/(\d+)\/?(?:[?#].*)?$/);
+      if (match) {
+        var number = parseInt(match[1], 10);
+        if (number > maxPage) maxPage = number;
+        if (number === (currentPage || 1) + 1) next = href;
+      }
+      if (/загрузить еще|следующая|далее|next/i.test(text) && href !== baseUrl) next = href;
+    }
+    return {
+      nextUrl: next,
+      currentPage: currentPage || 1,
+      totalPages: maxPage,
+      hasNext: !!next || maxPage > (currentPage || 1)
+    };
+  }
+
+  function parseCatalogHtml(html, baseUrl, currentPage) {
+    var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    var links = doc.querySelectorAll('a[href]');
+    var items = [];
+    var seen = {};
+
+    for (var i = 0; i < links.length; i++) {
+      var anchor = links[i];
+      var href = absoluteUrl(anchor.getAttribute('href'), baseUrl);
+      if (!/\.html(?:$|[?#])/i.test(href)) continue;
+      if (href.indexOf('filmlord.tv/') === -1) continue;
+      if (seen[href]) continue;
+
+      var title = clean(anchor.getAttribute('title') || anchor.textContent);
+      var image = anchor.querySelector('img');
+      var node = anchor;
+      var depth = 0;
+
+      while ((!image || !title) && node && node !== doc.body && depth < 7) {
+        node = node.parentElement;
+        depth++;
+        if (!node) break;
+        if (!image) image = node.querySelector('img');
+        if (!title) {
+          var titleNode = node.querySelector('h2,h3,.title,.name,[itemprop="name"]');
+          if (titleNode) title = clean(titleNode.textContent);
+        }
+      }
+
+      if (!title && image) title = clean(image.getAttribute('alt') || image.getAttribute('title'));
+      var poster = imageFrom(image, baseUrl);
+      if (!title || !poster || /(?:logo|favicon)/i.test(poster)) continue;
+
+      var context = clean((node && node.textContent) || anchor.parentElement && anchor.parentElement.textContent);
+      var yearMatch = context.match(/\b(?:19|20)\d{2}\b/);
+      var ratingMatch = context.match(/\b([0-9]\.[0-9]{1,2})\b/);
+      seen[href] = true;
+      items.push({
+        url: href,
+        title: title,
+        poster: poster,
+        year: yearMatch ? yearMatch[0] : '',
+        rating: ratingMatch ? ratingMatch[1] : '',
+        info: context
+      });
+    }
+
+    var paging = extractPagination(doc, baseUrl, currentPage || 1);
+    return { items: items, paging: paging, document: doc };
+  }
+
+  function findTextByLabel(doc, label) {
+    var nodes = doc.querySelectorAll('li,p,div,span,td');
+    for (var i = 0; i < nodes.length; i++) {
+      var t = clean(nodes[i].textContent);
+      if (t.toLowerCase().indexOf(label.toLowerCase()) === 0 && t.length < 500) return t;
+    }
+    return '';
+  }
+
+  function getMetaContent(doc, selector) {
+    var el = doc.querySelector(selector);
+    return el ? clean(el.getAttribute('content')) : '';
+  }
+
+  function extractBalancedObject(source, startAt) {
+    var start = source.indexOf('{', startAt);
+    if (start < 0) return '';
+    var depth = 0;
+    var quote = '';
+    var escaped = false;
+    for (var i = start; i < source.length; i++) {
+      var ch = source.charAt(i);
+      if (quote) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === quote) quote = '';
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        continue;
+      }
+      if (ch === '{') depth++;
+      if (ch === '}') {
+        depth--;
+        if (depth === 0) return source.slice(start, i + 1);
+      }
+    }
+    return '';
+  }
+
+  function decodeJsString(value) {
+    return String(value || '')
+      .replace(/\\\//g, '/')
+      .replace(/\\u0026/gi, '&')
+      .replace(/\\x26/gi, '&')
+      .replace(/\\n/g, '')
+      .replace(/\\r/g, '')
+      .replace(/\\'/g, "'")
+      .replace(/\\"/g, '"')
+      .replace(/&amp;/gi, '&')
+      .trim();
+  }
+
+  function extractFileProperties(source) {
+    var values = [];
+    var text = String(source || '');
+    var re = /(?:["']?file["']?|["']?sources["']?|["']?src["']?)\s*[:=]\s*(["'])([\s\S]*?)\1/ig;
+    var m;
+    while ((m = re.exec(text)) !== null) {
+      var val = decodeJsString(m[2]);
+      if (val && values.indexOf(val) < 0) values.push(val);
+    }
+    return values;
+  }
+
+  function normalizeStreamUrl(url, baseUrl) {
+    var u = String(url || '').trim();
+    if (!u) return '';
+    u = decodeJsString(u);
+    if (/^(?:https?:)?\/\//i.test(u)) return absoluteUrl(u, baseUrl);
+    if (/^(?:blob:|data:|javascript:)/i.test(u)) return '';
+    if (u.charAt(0) === '/') return absoluteUrl(u, baseUrl);
+    return absoluteUrl(u, baseUrl);
+  }
+
+  function parsePlayerFile(raw, baseUrl) {
+    var result = { map: {}, qualities: [] };
+    var value = decodeJsString(raw);
+    if (!value) return result;
+
+    var chunks = value.split(/,(?=\s*\[[^\]]+\])/);
+    for (var i = 0; i < chunks.length; i++) {
+      var chunk = chunks[i].trim();
+      if (!chunk) continue;
+      var quality = '';
+      var body = chunk;
+      var qm = chunk.match(/^\[([^\]]+)\]\s*([\s\S]+)$/);
+      if (qm) {
+        quality = stripTags(qm[1]).trim();
+        body = qm[2].trim();
+      }
+
+      var variants = body.split(/\s+or\s+/i);
+      var urls = [];
+      for (var j = 0; j < variants.length; j++) {
+        var candidate = normalizeStreamUrl(variants[j].trim(), baseUrl);
+        if (candidate && urls.indexOf(candidate) < 0) urls.push(candidate);
+      }
+      if (!urls.length) continue;
+
+      if (!quality) {
+        var guessed = urls[0].match(/(?:^|[^0-9])(2160|1080|720|480|360)p?(?:[^0-9]|$)/i);
+        quality = guessed ? guessed[1] + 'p' : (/\.(?:m3u8)(?:[?#]|$)/i.test(urls[0]) ? 'HLS' : 'Auto');
+      }
+
+      var chosen = urls[0];
+      result.map[quality] = {
+        quality: quality,
+        url: chosen,
+        urls: urls,
+        hls: /\.m3u8(?:[?#]|$)/i.test(chosen) ? chosen : '',
+        mp4: /\.mp4(?:[?#]|$)/i.test(chosen) ? chosen : ''
+      };
+      if (result.qualities.indexOf(quality) < 0) result.qualities.push(quality);
+    }
+
+    result.qualities.sort(function (a, b) {
+      var ia = QUALITY_ORDER.indexOf(a);
+      var ib = QUALITY_ORDER.indexOf(b);
+      if (ia < 0) ia = 99;
+      if (ib < 0) ib = 99;
+      return ia - ib;
+    });
+    return result;
+  }
+
+  function extractPlayerData(html, doc, pageUrl) {
+    var allValues = [];
+    var scripts = doc ? doc.querySelectorAll('script:not([src])') : [];
+    for (var i = 0; i < scripts.length; i++) {
+      var scriptText = scripts[i].textContent || '';
+      if (/player|video|file|source/i.test(scriptText)) {
+        var props = extractFileProperties(scriptText);
+        for (var p = 0; p < props.length; p++) {
+          if (allValues.indexOf(props[p]) < 0) allValues.push(props[p]);
+        }
+      }
+    }
+
+    var globalProps = extractFileProperties(html);
+    for (var g = 0; g < globalProps.length; g++) {
+      if (allValues.indexOf(globalProps[g]) < 0) allValues.push(globalProps[g]);
+    }
+
+    var combined = { map: {}, qualities: [] };
+    for (var k = 0; k < allValues.length; k++) {
+      var parsed = parsePlayerFile(allValues[k], pageUrl);
+      for (var q = 0; q < parsed.qualities.length; q++) {
+        var label = parsed.qualities[q];
+        if (!combined.map[label]) {
+          combined.map[label] = parsed.map[label];
+          combined.qualities.push(label);
+        }
+      }
+    }
+
+    if (doc) {
+      var media = doc.querySelectorAll('video[src],video source[src],source[src]');
+      for (var m = 0; m < media.length; m++) {
+        var src = normalizeStreamUrl(media[m].getAttribute('src'), pageUrl);
+        if (src && combined.qualities.indexOf('Auto') < 0) {
+          combined.map.Auto = { quality: 'Auto', url: src, urls: [src], hls: /\.m3u8/i.test(src) ? src : '', mp4: /\.mp4/i.test(src) ? src : '' };
+          combined.qualities.push('Auto');
+        }
+      }
+    }
+
+    return combined;
+  }
+
+  function extractIframes(doc, pageUrl) {
+    var out = [];
+    if (!doc) return out;
+    var nodes = doc.querySelectorAll('iframe[src],iframe[data-src],iframe[data-embed],iframe[data-url]');
+    for (var i = 0; i < nodes.length; i++) {
+      var value = nodes[i].getAttribute('src') || nodes[i].getAttribute('data-src') ||
+        nodes[i].getAttribute('data-embed') || nodes[i].getAttribute('data-url');
+      var url = absoluteUrl(value, pageUrl);
+      if (url && out.indexOf(url) < 0) out.push(url);
+    }
+    return out;
+  }
+
+  function extractScriptUrls(doc, pageUrl) {
+    var out = [];
+    if (!doc) return out;
+    var nodes = doc.querySelectorAll('script[src]');
+    for (var i = 0; i < nodes.length; i++) {
+      var raw = nodes[i].getAttribute('src') || '';
+      if (!/(player|video|film|main|app)/i.test(raw)) continue;
+      var url = absoluteUrl(raw, pageUrl);
+      if (url && out.indexOf(url) < 0) out.push(url);
+    }
+    return out.slice(0, 6);
+  }
+
+  function getBestStream(streams, preferred) {
+    if (!streams || !streams.qualities || !streams.qualities.length) return null;
+    var pref = preferred || getQuality();
+    if (streams.map[pref]) return streams.map[pref];
+    var idx = QUALITY_ORDER.indexOf(pref);
+    if (idx < 0) idx = 0;
+    for (var i = idx; i < QUALITY_ORDER.length; i++) {
+      if (streams.map[QUALITY_ORDER[i]]) return streams.map[QUALITY_ORDER[i]];
+    }
+    for (var j = 0; j < streams.qualities.length; j++) {
+      if (streams.map[streams.qualities[j]]) return streams.map[streams.qualities[j]];
+    }
+    return null;
+  }
+
+  function proxyMediaUrl(url, pageUrl) {
+    if (!url) return '';
+    var proxy = getProxy();
+    if (!proxy) return url;
+    var u = String(url);
+    var ref = encodeURIComponent(BASE + '/');
+    if (u.indexOf('.m3u8') !== -1) {
+      if (proxy.indexOf('/api/proxy?url=') !== -1) {
+        return proxy.replace('/api/proxy?url=', '/api/hls/playlist.m3u8?url=') +
+          encodeURIComponent(u) + '&ref=' + ref;
+      }
+      return applyProxy(u, proxy);
+    }
+    if (u.indexOf('.mp4') !== -1) {
+      if (proxy.indexOf('/api/proxy?url=') !== -1) {
+        return proxy.replace('/api/proxy?url=', '/api/hls/video.mp4?url=') +
+          encodeURIComponent(u) + '&ref=' + ref;
+      }
+      return applyProxy(u, proxy);
+    }
+    return applyProxy(u, proxy);
+  }
+
+  function openSettings(onChange) {
+    var items = [
+      { title: 'Качество по умолчанию: ' + getQuality(), key: 'quality' },
+      { title: 'CORS-прокси: ' + (getProxy() ? 'Включён' : 'Выключен'), key: 'proxy' }
+    ];
+    Lampa.Select.show({
+      title: 'Настройки ' + PLUGIN_NAME,
+      items: items,
+      onSelect: function (item) {
+        if (item.key === 'quality') {
+          var qualities = QUALITY_ORDER.map(function (q) {
+            return { title: q, selected: q === getQuality(), value: q };
+          });
+          Lampa.Select.show({
+            title: 'Качество FilmLord',
+            items: qualities,
+            onSelect: function (selected) {
+              setQuality(selected.value);
+              if (onChange) onChange();
+              Lampa.Controller.toggle('content');
+            },
+            onBack: function () { Lampa.Controller.toggle('content'); }
+          });
+        } else if (item.key === 'proxy') {
+          var options = [
+            { title: 'Включён (Vercel proxy)', value: 'default' },
+            { title: 'Выключен (прямое подключение)', value: 'off' }
+          ];
+          Lampa.Select.show({
+            title: 'CORS-прокси FilmLord',
+            items: options,
+            onSelect: function (option) {
+              setProxy(option.value === 'off' ? PROXY_OFF : '');
+              if (onChange) onChange();
+              Lampa.Controller.toggle('content');
+            },
+            onBack: function () { Lampa.Controller.toggle('content'); }
+          });
+        }
+      },
+      onBack: function () { Lampa.Controller.toggle('content'); }
+    });
+  }
+
+  var CSS =
+    '.fl-wrap{padding:1.2em 1.5em 2.5em;}' +
+    '.fl-cats,.fl-bar{display:flex;flex-wrap:wrap;align-items:center;margin-bottom:1em;}' +
+    '.fl-cats>* ,.fl-bar>*{margin:0 .55em .55em 0;}' +
+    '.fl-btn{padding:.55em 1.05em;border-radius:.5em;background:rgba(255,255,255,.1);color:#fff;font-size:1.02em;cursor:pointer;}' +
+    '.fl-btn.active{background:rgba(0,160,100,.42);border:1px solid rgba(255,255,255,.35);}' +
+    '.fl-btn.focus{background:#fff;color:#000;transform:scale(1.02);}' +
+    '.fl-status{margin-left:auto;opacity:.72;font-size:.9em;}' +
+    '.fl-grid{display:flex;flex-wrap:wrap;margin:-.55em;}' +
+    '.fl-card{width:20%;padding:.55em;box-sizing:border-box;cursor:pointer;}' +
+    '@media(max-width:1200px){.fl-card{width:25%;}}@media(max-width:800px){.fl-card{width:33.333%;}}' +
+    '.fl-card-inner{border-radius:.55em;overflow:hidden;background:rgba(255,255,255,.06);}' +
+    '.fl-poster{position:relative;padding-bottom:145%;background:rgba(255,255,255,.08);overflow:hidden;}' +
+    '.fl-poster img{position:absolute;width:100%;height:100%;object-fit:cover;}' +
+    '.fl-card-meta{padding:.6em .7em .8em;}' +
+    '.fl-card-title{font-size:1em;font-weight:600;line-height:1.25;max-height:2.5em;overflow:hidden;}' +
+    '.fl-card-sub{font-size:.82em;opacity:.72;margin-top:.3em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+    '.fl-more{margin-top:1.3em;display:flex;justify-content:center;}' +
+    '.fl-empty{padding:2em 1em;text-align:center;opacity:.82;line-height:1.45;}' +
+    '.fl-header{display:flex;align-items:flex-start;margin-bottom:1.3em;}' +
+    '.fl-header-poster{width:11em;flex-shrink:0;margin-right:1.35em;border-radius:.55em;overflow:hidden;}' +
+    '.fl-header-poster img{width:100%;display:block;}' +
+    '.fl-header-info{flex:1;min-width:0;}' +
+    '.fl-title{font-size:1.6em;font-weight:700;line-height:1.2;}' +
+    '.fl-meta{opacity:.82;line-height:1.5;margin-top:.6em;white-space:pre-line;}' +
+    '.fl-description{line-height:1.45;opacity:.9;margin-top:.8em;}' +
+    '.fl-streams{display:flex;flex-wrap:wrap;margin-top:1.2em;}' +
+    '.fl-streams>*{margin:0 .6em .6em 0;}' +
+    '.fl-version{font-size:.8em;opacity:.55;margin-top:.5em;}';
+
+  function injectStyles() {
+    if ($('#filmlord-styles').length) return;
+    $('head').append('<style id="filmlord-styles">' + CSS + '</style>');
+  }
+
+  function setLoader(object, state) {
+    if (object && object.activity && typeof object.activity.loader === 'function') {
+      object.activity.loader(state);
+    }
+  }
+
+  function setFocus(scroll, element, lastFocused) {
+    if (element && scroll && scroll.update) scroll.update(element, true);
+    if (Lampa.Controller && scroll && scroll.render) {
+      Lampa.Controller.collectionSet(scroll.render());
+      Lampa.Controller.collectionFocus(lastFocused || false, scroll.render());
+    }
+  }
+
+  var Navigator = window.Navigator || Lampa.Navigator || {
+    canmove: function () { return false; },
+    move: function () {}
+  };
+
+  function FilmLordCatalogComponent(object) {
+    var network = new Lampa.Reguest();
+    var scroll = new Lampa.Scroll({ mask: true, over: true });
+    var wrap = $('<div class="fl-wrap"></div>');
+    var cats = $('<div class="fl-cats"></div>');
+    var bar = $('<div class="fl-bar"></div>');
+    var grid = $('<div class="fl-grid"></div>');
+    var more = $('<div class="fl-more"></div>');
+    var empty = $('<div class="fl-empty" style="display:none;"></div>');
+
+    var activeCategory = CATEGORIES[0];
+    var searchQuery = '';
+    var currentPage = 1;
+    var totalPages = 1;
+    var hasNext = false;
+    var loading = false;
+    var destroyed = false;
+    var lastFocused = null;
+    var seen = {};
+
+    wrap.append(cats, bar, empty, grid, more);
+    scroll.append(wrap);
+    if (scroll.minus) scroll.minus();
+
+    function setFocusCollection() {
+      if (!Lampa.Controller) return;
+      Lampa.Controller.collectionSet(scroll.render());
+      Lampa.Controller.collectionFocus(lastFocused || false, scroll.render());
+    }
+
+    function setCategories() {
+      cats.empty();
+      CATEGORIES.forEach(function (category) {
+        var btn = $('<div class="fl-btn selector' + (activeCategory.id === category.id && !searchQuery ? ' active' : '') + '">' + escapeHtml(category.title) + '</div>');
+        btn.on('hover:focus', function (e) {
+          lastFocused = e.target;
+          setFocus(scroll, btn, lastFocused);
+        });
+        btn.on('hover:enter', function () {
+          activeCategory = category;
+          searchQuery = '';
+          loadCatalog(1, false);
+        });
+        cats.append(btn);
+      });
+    }
+
+    function setBar() {
+      bar.empty();
+
+      var search = $('<div class="fl-btn selector">Поиск</div>');
+      search.on('hover:focus', function (e) {
+        lastFocused = e.target;
+        setFocus(scroll, search, lastFocused);
+      });
+      search.on('hover:enter', function () {
+        Lampa.Input.edit({ title: 'Поиск на FilmLord', value: searchQuery, free: true, nosave: true },
+          function (value) {
+            var q = String(value || '').trim();
+            if (!q) {
+              Lampa.Controller.toggle('content');
+              return;
+            }
+            searchQuery = q;
+            loadSearch(q, 1, false);
+          });
+      });
+      bar.append(search);
+
+      if (searchQuery) {
+        var clear = $('<div class="fl-btn selector">Сбросить поиск</div>');
+        clear.on('hover:focus', function (e) {
+          lastFocused = e.target;
+          setFocus(scroll, clear, lastFocused);
+        });
+        clear.on('hover:enter', function () {
+          searchQuery = '';
+          loadCatalog(1, false);
+        });
+        bar.append(clear);
+      }
+
+      var settings = $('<div class="fl-btn selector">Настройки</div>');
+      settings.on('hover:focus', function (e) {
+        lastFocused = e.target;
+        setFocus(scroll, settings, lastFocused);
+      });
+      settings.on('hover:enter', function () {
+        openSettings(function () {
+          setBar();
+          Lampa.Controller.toggle('content');
+        });
+      });
+      bar.append(settings);
+
+      var status = searchQuery ?
+        'Поиск: «' + searchQuery + '» · стр. ' + currentPage :
+        activeCategory.title + ' · стр. ' + currentPage + (totalPages > 1 ? ' / ' + totalPages : '');
+      bar.append($('<div class="fl-status">' + escapeHtml(status) + '</div>'));
+    }
+
+    function appendCards(items) {
+      for (var i = 0; i < items.length; i++) {
+        (function (item) {
+          if (seen[item.url]) return;
+          seen[item.url] = true;
+          var card = $(
+            '<div class="fl-card selector"><div class="fl-card-inner">' +
+              '<div class="fl-poster">' + (item.poster ? '<img src="' + escapeHtml(item.poster) + '" alt="">' : '') + '</div>' +
+              '<div class="fl-card-meta"><div class="fl-card-title">' + escapeHtml(item.title) + '</div>' +
+              '<div class="fl-card-sub">' + escapeHtml(item.year || item.info || '') + '</div></div>' +
+            '</div></div>'
+          );
+          card.on('hover:focus', function (e) {
+            lastFocused = e.target;
+            setFocus(scroll, card, lastFocused);
+          });
+          card.on('hover:enter', function () {
+            Lampa.Activity.push({
+              url: item.url,
+              title: item.title,
+              component: 'filmlord_detail',
+              filmLordUrl: item.url,
+              item: item,
+              page: 1
+            });
+          });
+          grid.append(card);
+        })(items[i]);
+      }
+    }
+
+    function renderMore() {
+      more.empty();
+      if (!hasNext) return;
+      var btn = $('<div class="fl-btn selector">Загрузить ещё (стр. ' + (currentPage + 1) + ')</div>');
+      btn.on('hover:focus', function (e) {
+        lastFocused = e.target;
+        setFocus(scroll, btn, lastFocused);
+      });
+      btn.on('hover:enter', function () {
+        if (searchQuery) loadSearch(searchQuery, currentPage + 1, true);
+        else loadCatalog(currentPage + 1, true);
+      });
+      more.append(btn);
+    }
+
+    function applyPageResult(html, page, append, baseUrl) {
+      var parsed = parseCatalogHtml(html, baseUrl, page);
+      currentPage = page;
+      totalPages = parsed.paging.totalPages || page;
+      hasNext = parsed.paging.hasNext;
+      if (!append) {
+        grid.empty();
+        seen = {};
+        lastFocused = null;
+      }
+      if (!parsed.items.length && !append) {
+        empty.text('FilmLord: сайт вернул страницу, но карточки не распознаны.').show();
+      } else {
+        empty.hide();
+        appendCards(parsed.items);
+      }
+      setCategories();
+      setBar();
+      renderMore();
+      setFocusCollection();
+    }
+
+    function loadCatalog(page, append) {
+      if (loading || destroyed) return;
+      loading = true;
+      setLoader(object, true);
+      empty.hide();
+      var url = buildCatalogUrl(activeCategory, page);
+      requestText(network, url, function (html) {
+        if (destroyed) return;
+        loading = false;
+        setLoader(object, false);
+        applyPageResult(html, page, append, url);
+      }, function (message) {
+        if (destroyed) return;
+        loading = false;
+        setLoader(object, false);
+        if (!append) {
+          grid.empty();
+          empty.text('Не удалось загрузить каталог FilmLord: ' + message).show();
+          setBar();
+        }
+        Lampa.Noty.show(PLUGIN_NAME + ': ' + message);
+        setFocusCollection();
+      });
+    }
+
+    function loadSearch(query, page, append) {
+      if (loading || destroyed) return;
+      loading = true;
+      setLoader(object, true);
+      empty.hide();
+      var url = buildSearchUrl(query, page);
+      requestText(network, url, function (html) {
+        if (destroyed) return;
+        loading = false;
+        setLoader(object, false);
+        applyPageResult(html, page, append, url);
+      }, function (message) {
+        if (destroyed) return;
+        loading = false;
+        setLoader(object, false);
+        empty.text('Ошибка поиска FilmLord: ' + message).show();
+        setFocusCollection();
+      });
+    }
+
+    this.create = function () {
+      setCategories();
+      setBar();
+      loadCatalog(1, false);
+      return this.render();
+    };
+
+    this.start = function () {
+      Lampa.Controller.add('content', {
+        toggle: setFocusCollection,
+        left: function () {
+          if (Navigator.canmove('left')) Navigator.move('left');
+          else Lampa.Controller.toggle('menu');
+        },
+        right: function () { Navigator.move('right'); },
+        up: function () {
+          if (Navigator.canmove('up')) Navigator.move('up');
+          else Lampa.Controller.toggle('head');
+        },
+        down: function () { Navigator.move('down'); },
+        back: function () { Lampa.Activity.backward(); }
+      });
+      Lampa.Controller.toggle('content');
+    };
+
+    this.stop = function () {};
+    this.pause = function () {};
+    this.render = function () { return scroll.render(); };
+    this.destroy = function () {
+      destroyed = true;
+      network.clear();
+      scroll.destroy();
+      wrap.remove();
+    };
+  }
+
+  function FilmLordDetailComponent(object) {
+    var network = new Lampa.Reguest();
+    var scroll = new Lampa.Scroll({ mask: true, over: true });
+    var wrap = $('<div class="fl-wrap"></div>');
+    var bar = $('<div class="fl-bar"></div>');
+    var header = $('<div></div>');
+    var streamsBox = $('<div class="fl-streams"></div>');
+    var empty = $('<div class="fl-empty" style="display:none;"></div>');
+    var item = object.item || {};
+    var detail = null;
+    var streams = { map: {}, qualities: [] };
+    var frames = [];
+    var destroyed = false;
+    var lastFocused = null;
+
+    wrap.append(bar, header, streamsBox, empty);
+    scroll.append(wrap);
+    if (scroll.minus) scroll.minus();
+
+    function focus(element) {
+      lastFocused = element && element[0] ? element[0] : element;
+      if (element) setFocus(scroll, element, lastFocused);
+    }
+
+    function playerOptions(streamData) {
+      var options = {};
+      for (var i = 0; i < streamData.qualities.length; i++) {
+        var quality = streamData.qualities[i];
+        var entry = streamData.map[quality];
+        if (entry && entry.url) options[quality] = proxyMediaUrl(entry.url, detail.url);
+      }
+      return options;
+    }
+
+    function launchStream(entry, forcedTitle) {
+      if (!entry || !entry.url) {
+        Lampa.Noty.show('FilmLord: прямой поток не найден в конфигурации PlayerJS.');
+        return;
+      }
+      var mode = getPlayerMode();
+      var url = proxyMediaUrl(entry.url, detail.url);
+      var playObject = {
+        title: forcedTitle || detail.title,
+        url: url,
+        quality: playerOptions(streams)
+      };
+      if (url.indexOf('.m3u8') !== -1) {
+        playObject.hls_manifest_timeout = 25000;
+        if (mode === 'native') playObject.hls_type = 'native';
+        if (mode === 'hlsjs') playObject.hls_type = 'hlsjs';
+      }
+      if (Lampa.Player && typeof Lampa.Player.play === 'function') {
+        Lampa.Player.play(playObject);
+        if (Lampa.Player.playlist) Lampa.Player.playlist([playObject]);
+      } else {
+        Lampa.Noty.show('Нативный плеер Lampa недоступен.');
+      }
+    }
+
+    function renderBar() {
+      bar.empty();
+      var qualityBtn = $('<div class="fl-btn selector">Качество: ' + escapeHtml(getQuality()) + '</div>');
+      qualityBtn.on('hover:focus', function () { focus(qualityBtn); });
+      qualityBtn.on('hover:enter', function () {
+        var items = streams.qualities.map(function (q) {
+          return { title: q, value: q, selected: q === getQuality() };
+        });
+        if (!items.length) {
+          Lampa.Noty.show('FilmLord: список качества не получен из PlayerJS.');
+          return;
+        }
+        Lampa.Select.show({
+          title: 'Качество FilmLord',
+          items: items,
+          onSelect: function (selected) {
+            setQuality(selected.value);
+            renderBar();
+            Lampa.Controller.toggle('content');
+          },
+          onBack: function () { Lampa.Controller.toggle('content'); }
+        });
+      });
+      bar.append(qualityBtn);
+
+      var settings = $('<div class="fl-btn selector">Настройки</div>');
+      settings.on('hover:focus', function () { focus(settings); });
+      settings.on('hover:enter', function () {
+        openSettings(function () {
+          renderBar();
+          Lampa.Controller.toggle('content');
+        });
+      });
+      bar.append(settings);
+    }
+
+    function renderHeader() {
+      var html =
+        '<div class="fl-header">' +
+          '<div class="fl-header-poster">' + (detail.poster ? '<img src="' + escapeHtml(detail.poster) + '" alt="">' : '') + '</div>' +
+          '<div class="fl-header-info">' +
+            '<div class="fl-title">' + escapeHtml(detail.title || item.title || 'FilmLord') + '</div>' +
+            '<div class="fl-version">FilmLord ' + PLUGIN_VERSION + '</div>' +
+            '<div class="fl-meta">' + escapeHtml(detail.info || '') + '</div>' +
+          '</div>' +
+        '</div>' +
+        (detail.description ? '<div class="fl-description">' + escapeHtml(detail.description) + '</div>' : '');
+      header.empty().append($(html));
+    }
+
+    function completeDetail(html, pageUrl) {
+      var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+      var titleNode = doc.querySelector('h1');
+      var title = clean(titleNode && titleNode.textContent) || item.title || '';
+      var poster = getMetaContent(doc, 'meta[property="og:image"]') ||
+        getMetaContent(doc, 'meta[name="twitter:image"]');
+      if (!poster) {
+        var image = doc.querySelector('.full-poster img,.poster img,.film-poster img,.shortstory img,article img');
+        poster = imageFrom(image, pageUrl);
+      } else {
+        poster = absoluteUrl(poster, pageUrl);
+      }
+
+      var descriptionNode = doc.querySelector('.full-text,.fullstory,.film-description,.description,.shortstory,article');
+      var description = clean(descriptionNode && descriptionNode.textContent);
+      var labels = [
+        findTextByLabel(doc, 'Год:'),
+        findTextByLabel(doc, 'Жанр:'),
+        findTextByLabel(doc, 'Страна:'),
+        findTextByLabel(doc, 'Качество:'),
+        findTextByLabel(doc, 'Перевод:'),
+        findTextByLabel(doc, 'Режиссер:'),
+        findTextByLabel(doc, 'Актёры:')
+      ].filter(Boolean);
+
+      detail = {
+        url: pageUrl,
+        title: title,
+        poster: poster || item.poster || '',
+        description: description,
+        info: labels.join('\n')
+      };
+
+      streams = extractPlayerData(html, doc, pageUrl);
+      frames = extractIframes(doc, pageUrl);
+      renderHeader();
+      renderBar();
+
+      if (streams.qualities.length) {
+        empty.text('Найдено источников качества: ' + streams.qualities.join(', ')).show();
+        renderStreamButtons();
+        return;
+      }
+
+      empty.text('FilmLord ' + PLUGIN_VERSION + ': в странице не найдено поле file PlayerJS или прямой MP4/M3U8. Проверяю встроенный плеер…').show();
+      scanEmbeddedFrames(html, doc, pageUrl);
+    }
+
+    function renderStreamButtons() {
+      streamsBox.empty();
+      var qualities = streams.qualities;
+      var chosen = streams.map[getQuality()] || getBestStream(streams, getQuality());
+      if (chosen) {
+        var play = $('<div class="fl-btn selector active">Смотреть в Lampa · ' + escapeHtml(chosen.quality) + '</div>');
+        play.on('hover:focus', function () { focus(play); });
+        play.on('hover:enter', function () { launchStream(chosen); });
+        streamsBox.append(play);
+      }
+
+      var qualityMenu = $('<div class="fl-btn selector">Выбрать качество</div>');
+      qualityMenu.on('hover:focus', function () { focus(qualityMenu); });
+      qualityMenu.on('hover:enter', function () {
+        var items = qualities.map(function (q) {
+          return { title: q, value: q, selected: q === getQuality() };
+        });
+        Lampa.Select.show({
+          title: 'Доступные качества FilmLord',
+          items: items,
+          onSelect: function (selection) {
+            setQuality(selection.value);
+            var entry = streams.map[selection.value];
+            renderStreamButtons();
+            if (entry) launchStream(entry);
+          },
+          onBack: function () { Lampa.Controller.toggle('content'); }
+        });
+      });
+      streamsBox.append(qualityMenu);
+    }
+
+    function scanEmbeddedFrames(html, doc, pageUrl) {
+      var queue = extractIframes(doc, pageUrl);
+      var scripts = extractScriptUrls(doc, pageUrl);
+      var jobs = [];
+      var seen = {};
+      queue.concat(scripts).forEach(function (url) {
+        if (!seen[url]) {
+          seen[url] = true;
+          jobs.push(url);
+        }
+      });
+
+      var index = 0;
+      function next() {
+        if (destroyed || index >= jobs.length || index >= 10) {
+          empty.text(
+            'FilmLord ' + PLUGIN_VERSION + ': встроенные элементы проверены (' + jobs.length +
+            '). Прямой поток не получен. Похоже, видеосервер выдаёт URL отдельным запросом после нажатия «Смотреть онлайн».'
+          ).show();
+          return;
+        }
+
+        var target = jobs[index++];
+        requestText(network, target, function (text) {
+          if (destroyed) return;
+          var nestedDoc = new DOMParser().parseFromString(String(text || ''), 'text/html');
+          var found = extractPlayerData(text, nestedDoc, target);
+          if (found.qualities.length) {
+            streams = found;
+            empty.hide();
+            renderStreamButtons();
+            renderBar();
+            return;
+          }
+
+          var nestedFrames = extractIframes(nestedDoc, target);
+          nestedFrames.forEach(function (url) {
+            if (jobs.indexOf(url) < 0) jobs.push(url);
+          });
+          next();
+        }, function () {
+          next();
+        });
+      }
+      if (jobs.length) next();
+      else {
+        empty.text(
+          'FilmLord ' + PLUGIN_VERSION + ': iframe в HTML не найден. Плеер, вероятно, создаётся динамически через отдельный JavaScript/AJAX-запрос.'
+        ).show();
+      }
+    }
+
+    function loadDetail() {
+      setLoader(object, true);
+      requestText(network, object.filmLordUrl || item.url, function (html) {
+        if (destroyed) return;
+        setLoader(object, false);
+        completeDetail(html, object.filmLordUrl || item.url);
+      }, function (message) {
+        if (destroyed) return;
+        setLoader(object, false);
+        empty.text('Не удалось загрузить страницу FilmLord: ' + message).show();
+        renderBar();
+      });
+    }
+
+    this.create = function () {
+      loadDetail();
+      return this.render();
+    };
+    this.start = function () {
+      Lampa.Controller.add('content', {
+        toggle: function () {
+          Lampa.Controller.collectionSet(scroll.render());
+          Lampa.Controller.collectionFocus(lastFocused || false, scroll.render());
+        },
+        left: function () {
+          if (Navigator.canmove('left')) Navigator.move('left');
+          else Lampa.Controller.toggle('menu');
+        },
+        right: function () { Navigator.move('right'); },
+        up: function () {
+          if (Navigator.canmove('up')) Navigator.move('up');
+          else Lampa.Controller.toggle('head');
+        },
+        down: function () { Navigator.move('down'); },
+        back: function () { Lampa.Activity.backward(); }
+      });
+      Lampa.Controller.toggle('content');
+    };
+    this.stop = function () {};
+    this.pause = function () {};
+    this.render = function () { return scroll.render(); };
+    this.destroy = function () {
+      destroyed = true;
+      network.clear();
+      scroll.destroy();
+      wrap.remove();
+    };
+  }
+
+  function registerManifest() {
+    if (!Lampa.Manifest) return;
+    Lampa.Manifest.plugins = {
+      type: 'video',
+      version: PLUGIN_VERSION,
+      name: PLUGIN_NAME,
+      description: 'Каталог FilmLord: фильмы, сериалы, мультфильмы, аниме и воспроизведение совместимых потоков',
+      component: 'filmlord_catalog',
+      onContextMenu: function () {
+        return { title: 'Открыть FilmLord' };
+      },
+      onContextLauch: function () {
+        Lampa.Activity.push({ url: '', title: PLUGIN_NAME, component: 'filmlord_catalog', page: 1 });
+      }
+    };
+  }
+
+  function addMenuItem() {
+    var menuList = $('.menu .menu__list').eq(0);
+    if (!menuList.length) return;
+    if (menuList.find('.menu__item[data-action="' + PLUGIN_ID + '"]').length) return;
+
+    var item = $(
+      '<li class="menu__item selector" data-action="' + PLUGIN_ID + '">' +
+        '<div class="menu__ico">' + ICON + '</div>' +
+        '<div class="menu__text">' + PLUGIN_NAME + '</div>' +
+      '</li>'
+    );
+    item.on('hover:enter', function () {
+      Lampa.Activity.push({ url: '', title: PLUGIN_NAME, component: 'filmlord_catalog', page: 1 });
+    });
+    menuList.append(item);
+  }
+
+  function bindFullCardButton() {
+    if (!Lampa.Listener || !Lampa.Listener.follow) return;
+    Lampa.Listener.follow('full', function (event) {
+      if (event.type !== 'complite' || !event.data || !event.data.movie) return;
+      var render = event.object && event.object.activity && typeof event.object.activity.render === 'function' ?
+        event.object.activity.render() : null;
+      if (!render || !render.length || render.find('.view--filmlord').length) return;
+
+      var container = render.find('.full-start-new__buttons');
+      if (!container.length) container = render.find('.full-start__buttons');
+      if (!container.length) return;
+
+      var movie = event.data.movie;
+      var button = $(
+        '<div class="full-start__button selector view--filmlord">' +
+          ICON + '<span>' + PLUGIN_NAME + '</span>' +
+        '</div>'
+      );
+      button.on('hover:enter', function () {
+        Lampa.Activity.push({
+          url: '',
+          title: (movie.title || movie.name || PLUGIN_NAME) + ' — ' + PLUGIN_NAME,
+          component: 'filmlord_detail',
+          movie: movie,
+          page: 1
+        });
+      });
+      container.append(button);
+    });
+  }
+
+  function startPlugin() {
+    if (!window.Lampa || !Lampa.Component || !Lampa.Activity) return;
+    injectStyles();
+
+    Lampa.Component.add('filmlord_catalog', FilmLordCatalogComponent);
+    Lampa.Component.add('filmlord_detail', FilmLordDetailComponent);
+    registerManifest();
+    addMenuItem();
+    bindFullCardButton();
+
+    if (Lampa.Listener && Lampa.Listener.follow) {
+      Lampa.Listener.follow('menu', function (event) {
+        if (event && event.type === 'start' && event.body) {
+          var body = $(event.body);
+          var list = body.find('.menu__list').eq(0);
+          if (list.length && !list.find('[data-action="' + PLUGIN_ID + '"]').length) {
+            var btn = $(
+              '<li class="menu__item selector" data-action="' + PLUGIN_ID + '">' +
+                '<div class="menu__ico">' + ICON + '</div>' +
+                '<div class="menu__text">' + PLUGIN_NAME + '</div>' +
+              '</li>'
+            );
+            btn.on('hover:enter', function () {
+              Lampa.Activity.push({ url: '', title: PLUGIN_NAME, component: 'filmlord_catalog', page: 1 });
+            });
+            list.append(btn);
+          }
+        }
+      });
+    }
+
+    console.log('[FilmLord] loaded', PLUGIN_VERSION);
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      PLUGIN_VERSION: PLUGIN_VERSION,
+      parsePlayerFile: parsePlayerFile,
+      parseCatalogHtml: parseCatalogHtml,
+      extractPlayerData: extractPlayerData,
+      buildCatalogUrl: buildCatalogUrl
+    };
+  }
+
+  if (typeof window === 'undefined' || typeof Lampa === 'undefined' || typeof $ === 'undefined') return;
+
+  if (window.appready) startPlugin();
+  else if (Lampa.Listener && Lampa.Listener.follow) {
+    Lampa.Listener.follow('app', function (event) {
+      if (event.type === 'ready') startPlugin();
+    });
+  }
+})();
