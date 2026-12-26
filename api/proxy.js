@@ -541,7 +541,7 @@ export default async function handler(req) {
 
     if (isM3u8 && upstream.ok && req.method !== 'HEAD') {
       const playlistText = await upstream.text();
-      const rewritten = rewriteM3u8(playlistText, upstream.url || effectiveParsed.toString(), originBase, meta.id ? meta : null);
+      const rewritten = rewriteM3u8(playlistText, upstream.url || effectiveParsed.toString(), originBase, (meta.id || meta.ref) ? meta : null);
       return new Response(rewritten, { status: upstream.status, headers: respHeaders });
     }
 
