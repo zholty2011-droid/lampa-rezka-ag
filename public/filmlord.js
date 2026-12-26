@@ -6,7 +6,7 @@
 
   var PLUGIN_ID = 'filmlord';
   var PLUGIN_NAME = 'FilmLord';
-  var PLUGIN_VERSION = '1.0.3';
+  var PLUGIN_VERSION = '1.0.4';
 
   var BASE = 'https://filmlord.tv';
   var DEFAULT_PROXY = 'https://lampa-rezka-ag.vercel.app/api/proxy?url=';
@@ -120,6 +120,9 @@
   function requestText(network, url, success, failure, body, headers) {
     var proxy = getProxy();
     var finalUrl = applyProxy(url, proxy);
+    if (proxy && proxy.indexOf('/api/proxy?url=') !== -1) {
+      finalUrl += '&ref=' + encodeURIComponent(BASE + '/');
+    }
     sendRequest(network, finalUrl, function (data) {
       var text = typeof data === 'string' ? data : '';
       if (!text) {
@@ -327,12 +330,17 @@
     );
 
     function addTarget(url, label, id, click) {
-      var resolved = absoluteUrl(url, pageUrl);
-      if (!resolved || resolved.indexOf('filmlord.tv') === -1) return;
+      var resolved = url ? absoluteUrl(url, pageUrl) : '';
+      if (resolved && !/^https?:\/\//i.test(resolved)) resolved = '';
+      if (resolved && /^(?:javascript:|data:|blob:|about:)/i.test(resolved)) resolved = '';
+
+      var key = (resolved || '') + '|' + (id || '') + '|' + (label || '');
       for (var i = 0; i < targets.length; i++) {
-        if (targets[i].url === resolved) return;
+        if (targets[i].key === key) return;
       }
+
       targets.push({
+        key: key,
         url: resolved,
         label: label || 'Плеер',
         id: id || '',
@@ -351,26 +359,34 @@
 
       if (!relevant) continue;
 
+      var before = targets.length;
       var candidates = [
         node.getAttribute('href'),
         node.getAttribute('data-src'),
         node.getAttribute('data-url'),
         node.getAttribute('data-href'),
         node.getAttribute('data-iframe'),
-        node.getAttribute('data-embed')
+        node.getAttribute('data-embed'),
+        node.getAttribute('data-player')
       ];
 
-      for (var c = 0; c < candidates.length; c++) addTarget(candidates[c], label, dataId, click);
+      for (var c = 0; c < candidates.length; c++) {
+        if (candidates[c]) addTarget(candidates[c], label, dataId, click);
+      }
 
-      // Inline handlers sometimes contain a URL or AJAX endpoint directly.
-      var urlRe = /(?:https?:)?\/\/[^\s"'<>]+|(?:\/)[a-z0-9_./?=&%-]*(?:player|video|embed|iframe)[a-z0-9_./?=&%-]*/ig;
+      // Inline click handlers can contain the player URL or an AJAX endpoint.
+      var urlRe = /(?:https?:)?\/\/[^\s"'<>]+|\/[a-z0-9_./?=&%-]*(?:player|video|embed|iframe)[a-z0-9_./?=&%-]*/ig;
       var match;
-      while ((match = urlRe.exec(click)) !== null) addTarget(match[0], label, dataId, click);
+      while ((match = urlRe.exec(click)) !== null) {
+        addTarget(match[0], label, dataId, click);
+      }
+
+      // Keep button metadata even if the actual player URL is produced after an AJAX call.
+      if (targets.length === before) addTarget('', label, dataId, click);
     }
 
     return targets;
   }
-
   function getMetaContent(doc, selector) {
     var el = doc.querySelector(selector);
     return el ? clean(el.getAttribute('content')) : '';
@@ -1230,7 +1246,7 @@
     function scanEmbeddedFrames(html, doc, pageUrl) {
       var queue = extractIframes(doc, pageUrl);
       var scripts = extractScriptUrls(doc, pageUrl);
-      var buttonTargets = playerTargets.map(function (target) { return target.url; });
+      var buttonTargets = playerTargets.map(function (target) { return target.url; }).filter(Boolean);
       var jobs = [];
       var seen = {};
       queue.concat(scripts, buttonTargets).forEach(function (url) {
@@ -1246,7 +1262,8 @@
           var controls = playerTargets.slice(0, 4).map(function (target) {
             var description = target.label;
             if (target.id) description += ' [id=' + target.id + ']';
-            if (target.click) description += ' [onclick=' + target.click.slice(0, 100) + ']';
+            if (target.click) description += ' [onclick=' + target.click.replace(/\s+/g, ' ').slice(0, 140) + ']';
+            if (target.url) description += ' [url=' + target.url.slice(0, 90) + ']';
             return description;
           }).join(' | ');
 
@@ -1286,7 +1303,8 @@
       else {
         var controlInfo = playerTargets.slice(0, 4).map(function (target) {
           return target.label + (target.id ? ' [id=' + target.id + ']' : '') +
-            (target.click ? ' [onclick=' + target.click.slice(0, 100) + ']' : '');
+            (target.click ? ' [onclick=' + target.click.replace(/\s+/g, ' ').slice(0, 140) + ']' : '') +
+            (target.url ? ' [url=' + target.url.slice(0, 90) + ']' : '');
         }).join(' | ');
 
         empty.text(
