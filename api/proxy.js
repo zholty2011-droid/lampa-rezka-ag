@@ -159,8 +159,7 @@ function readMeta(searchParams) {
   const ads = (searchParams.get('ads') || '0').trim();
   const dir = (searchParams.get('dir') || '0').trim();
   const seg = (searchParams.get('seg') || '').trim();
-  const ref = (searchParams.get('ref') || '').trim();
-  return { mirror, id, tr, act, s, e, q, cam, ads, dir, seg, ref };
+  return { mirror, id, tr, act, s, e, q, cam, ads, dir, seg };
 }
 
 function buildMetaQuery(meta, segName) {
@@ -175,7 +174,6 @@ function buildMetaQuery(meta, segName) {
   if (meta.cam && meta.cam !== '0') p.set('cam', meta.cam);
   if (meta.ads && meta.ads !== '0') p.set('ads', meta.ads);
   if (meta.dir && meta.dir !== '0') p.set('dir', meta.dir);
-  if (meta.ref) p.set('ref', meta.ref);
   if (segName) p.set('seg', segName);
   return p.toString();
 }
@@ -253,13 +251,9 @@ function wrapHlsUrl(absUrl, originBase, meta, rawLine) {
   const isPlaylist = absUrl.toLowerCase().indexOf('.m3u8') !== -1;
   const route = isPlaylist ? '/api/hls/playlist.m3u8?url=' : '/api/hls/segment.ts?url=';
   let out = originBase + route + encodeURIComponent(absUrl);
-  if (meta && !isPlaylist) {
-    if (meta.id) {
-      const segName = (rawLine || '').trim().replace(/^\.\//, '');
-      out += '&' + buildMetaQuery(meta, segName);
-    } else if (meta.ref) {
-      out += '&ref=' + encodeURIComponent(meta.ref);
-    }
+  if (meta && meta.id && !isPlaylist) {
+    const segName = (rawLine || '').trim().replace(/^\.\//, '');
+    out += '&' + buildMetaQuery(meta, segName);
   }
   return out;
 }
@@ -296,30 +290,13 @@ function rewriteM3u8(text, baseUrl, originBase, meta) {
   return out.join('\n');
 }
 
-function safeReferer(value, fallbackOrigin) {
-  if (!value) return fallbackOrigin + '/';
-  try {
-    const ref = new URL(value);
-    const host = ref.hostname.toLowerCase();
-    // Permit only FilmLord origins here; arbitrary Referer overrides are rejected.
-    if (ref.protocol === 'https:' &&
-        (host === 'filmlord.tv' || host.endsWith('.filmlord.tv'))) {
-      return ref.origin + '/';
-    }
-  } catch (e) {}
-  return fallbackOrigin + '/';
-}
-
-function buildUpstreamHeaders(parsedUrl, rangeHeader, refererOverride) {
-  const referer = safeReferer(refererOverride, parsedUrl.origin);
-  let origin = parsedUrl.origin;
-  try { origin = new URL(referer).origin; } catch (e) {}
+function buildUpstreamHeaders(parsedUrl, rangeHeader) {
   const h = new Headers({
     'User-Agent': 'Lampa/1.0',
     'Accept': '*/*',
     'Accept-Language': 'ru-RU,ru;q=0.9',
-    'Referer': referer,
-    'Origin': origin
+    'Referer': parsedUrl.origin + '/',
+    'Origin': parsedUrl.origin
   });
   if (rangeHeader) h.set('Range', rangeHeader);
   return h;
@@ -346,7 +323,7 @@ async function handleAtomicPlay(req, reqUrl, originBase) {
     let m3u8Parsed = new URL(entry.m3u8Url);
     let upstream = await fetch(m3u8Parsed.toString(), {
       method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-      headers: buildUpstreamHeaders(m3u8Parsed, null, meta.ref),
+      headers: buildUpstreamHeaders(m3u8Parsed, null),
       redirect: 'follow'
     });
 
@@ -356,7 +333,7 @@ async function handleAtomicPlay(req, reqUrl, originBase) {
       m3u8Parsed = new URL(entry.m3u8Url);
       upstream = await fetch(m3u8Parsed.toString(), {
         method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-        headers: buildUpstreamHeaders(m3u8Parsed, null, meta.ref),
+        headers: buildUpstreamHeaders(m3u8Parsed, null),
         redirect: 'follow'
       });
     }
@@ -468,7 +445,7 @@ export default async function handler(req) {
     }
   }
 
-  const upstreamHeaders = buildUpstreamHeaders(effectiveParsed, rangeHeader, meta.ref);
+  const upstreamHeaders = buildUpstreamHeaders(effectiveParsed, rangeHeader);
   const fetchInit = {
     method: req.method,
     headers: upstreamHeaders,
@@ -494,7 +471,7 @@ export default async function handler(req) {
         if (meta.seg && fresh.m3u8Url) {
           const m3u8Res = await fetch(fresh.m3u8Url, {
             method: 'GET',
-            headers: buildUpstreamHeaders(new URL(fresh.m3u8Url), null, meta.ref),
+            headers: buildUpstreamHeaders(new URL(fresh.m3u8Url), null),
             redirect: 'follow'
           });
           const resolvedBase = m3u8Res.url || fresh.m3u8Url;
@@ -508,7 +485,7 @@ export default async function handler(req) {
           const healedParsed = new URL(healedUrl);
           upstream = await fetch(healedParsed.toString(), {
             method: req.method,
-            headers: buildUpstreamHeaders(healedParsed, rangeHeader, meta.ref),
+            headers: buildUpstreamHeaders(healedParsed, rangeHeader),
             redirect: 'follow'
           });
           effectiveParsed = healedParsed;
@@ -541,7 +518,7 @@ export default async function handler(req) {
 
     if (isM3u8 && upstream.ok && req.method !== 'HEAD') {
       const playlistText = await upstream.text();
-      const rewritten = rewriteM3u8(playlistText, upstream.url || effectiveParsed.toString(), originBase, (meta.id || meta.ref) ? meta : null);
+      const rewritten = rewriteM3u8(playlistText, upstream.url || effectiveParsed.toString(), originBase, meta.id ? meta : null);
       return new Response(rewritten, { status: upstream.status, headers: respHeaders });
     }
 
